@@ -5,18 +5,29 @@ import dotenv from 'dotenv';
 import helmet from 'helmet';
 import {
   assertPersistenceConfiguration,
+  getRuntimeStatus,
   verifyDatabaseConnection,
 } from './src/server/db/database.ts';
 import { runMigrations } from './src/server/db/migrations.ts';
 import { syncProviderRegistryTable } from './src/server/providers/registry.ts';
 import { createApiRouter } from './src/server/routes/api.ts';
+import { redactSensitiveText } from './src/server/security/crypto.ts';
 import { verifySupabaseStorageConnection } from './src/server/services/supabaseStorageService.ts';
 
 dotenv.config();
 
 let initPromise: Promise<void> | null = null;
+let initCompleted = false;
+let lastInitError: string | null = null;
+
+export function getInitializationError(): string | null {
+  return lastInitError;
+}
 
 export function ensureStpInitialized(): Promise<void> {
+  if (initCompleted) {
+    return Promise.resolve();
+  }
   if (!initPromise) {
     initPromise = (async () => {
       assertPersistenceConfiguration();
@@ -24,8 +35,13 @@ export function ensureStpInitialized(): Promise<void> {
       await verifySupabaseStorageConnection();
       await runMigrations();
       await syncProviderRegistryTable();
+      initCompleted = true;
+      lastInitError = null;
     })().catch((err) => {
       initPromise = null;
+      initCompleted = false;
+      const msg = err instanceof Error ? err.message : String(err);
+      lastInitError = redactSensitiveText(msg);
       throw err;
     });
   }
@@ -101,12 +117,56 @@ export function createApiApp(): express.Express {
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: false }));
 
+  app.get('/api/v1/health', async (_req, res) => {
+    if (!initCompleted) {
+      try {
+        await ensureStpInitialized();
+      } catch {
+        // keep degraded details in lastInitError
+      }
+    }
+    res.json({
+      status: lastInitError ? 'degraded' : 'ok',
+      service: 'STP',
+      timestamp: new Date().toISOString(),
+      runtimeStatus: getRuntimeStatus(),
+      ...(lastInitError ? { initializationError: lastInitError } : {}),
+    });
+  });
+
+  app.use('/api/v1', async (_req, res, next) => {
+    if (initCompleted) {
+      next();
+      return;
+    }
+    try {
+      await ensureStpInitialized();
+      next();
+    } catch (err) {
+      const msg = redactSensitiveText(err instanceof Error ? err.message : 'Service initialization failed.');
+      res.status(503).json({
+        error: {
+          code: 'SERVICE_INITIALIZATION_ERROR',
+          message: msg,
+        },
+      });
+    }
+  });
+
   app.use('/api/v1', createApiRouter());
   return app;
 }
 
 export async function createStpServer() {
-  await ensureStpInitialized();
+  try {
+    await ensureStpInitialized();
+  } catch (err) {
+    if (process.env.NODE_ENV === 'production') {
+      throw err;
+    }
+    const msg = redactSensitiveText(err instanceof Error ? err.message : String(err));
+    console.error(`STP initialization warning (dev server staying online for diagnostics): ${msg}`);
+  }
   const app = createApiApp();
 
   if (process.env.NODE_ENV !== 'production') {
@@ -145,7 +205,7 @@ if (isDirectEntry) {
       });
     })
     .catch((err) => {
-      console.error('Failed to start STP server:', err);
+      console.error('Failed to start STP server:', redactSensitiveText(err instanceof Error ? err.message : String(err)));
       process.exit(1);
     });
 }

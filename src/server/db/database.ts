@@ -121,19 +121,108 @@ function normalizeSqlParams(params: unknown[]): Array<string | number | Uint8Arr
   });
 }
 
+export function buildPgPoolConfig(rawConnectionString: string): {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  database: string;
+  ssl: false | { rejectUnauthorized: boolean };
+  max: number;
+} {
+  const trimmed = rawConnectionString.trim();
+  const schemeMatch = /^postgres(?:ql)?:\/\/(.+)$/i.exec(trimmed);
+  if (!schemeMatch) {
+    throw new Error('SUPABASE_DB_URL must start with postgresql:// or postgres://.');
+  }
+
+  // Split at the LAST '@' so unencoded '@' or '#' inside passwords does not break host parsing
+  const body = schemeMatch[1];
+  const lastAtIdx = body.lastIndexOf('@');
+  if (lastAtIdx === -1) {
+    throw new Error('SUPABASE_DB_URL is missing credentials or host separator ("@").');
+  }
+
+  const credsPart = body.slice(0, lastAtIdx);
+  const targetPart = body.slice(lastAtIdx + 1);
+  const firstColonIdx = credsPart.indexOf(':');
+  if (firstColonIdx === -1) {
+    throw new Error('SUPABASE_DB_URL is missing username:password credentials.');
+  }
+
+  const rawUser = credsPart.slice(0, firstColonIdx);
+  const rawPassword = credsPart.slice(firstColonIdx + 1);
+
+  let user = rawUser;
+  try {
+    user = decodeURIComponent(rawUser);
+  } catch {
+    // keep raw user
+  }
+
+  let password = rawPassword;
+  try {
+    password = decodeURIComponent(rawPassword);
+  } catch {
+    // keep raw password if '%' is literal rather than percent-encoded
+  }
+
+  if (
+    /\[your[-_ ]?password\]/i.test(rawPassword) ||
+    /\[password\]/i.test(rawPassword) ||
+    /^your[-_ ]?password$/i.test(password.trim())
+  ) {
+    throw new Error(
+      'SUPABASE_DB_URL still contains the [YOUR-PASSWORD] placeholder. Replace [YOUR-PASSWORD] (including brackets) with your Supabase database password.'
+    );
+  }
+
+  // Parse host[:port][/database][?query]
+  const qIdx = targetPart.indexOf('?');
+  const hostAndDb = qIdx === -1 ? targetPart : targetPart.slice(0, qIdx);
+  const queryPart = qIdx === -1 ? '' : targetPart.slice(qIdx + 1);
+  const slashIdx = hostAndDb.indexOf('/');
+  const hostPort = slashIdx === -1 ? hostAndDb : hostAndDb.slice(0, slashIdx);
+  const databaseRaw = slashIdx === -1 ? 'postgres' : hostAndDb.slice(slashIdx + 1) || 'postgres';
+  const database = databaseRaw.trim() || 'postgres';
+
+  let host = hostPort;
+  let port = 5432;
+  const ipv6Match = /^\[([^\]]+)\](?::(\d+))?$/.exec(hostPort);
+  if (ipv6Match) {
+    host = ipv6Match[1];
+    if (ipv6Match[2]) port = Number.parseInt(ipv6Match[2], 10);
+  } else {
+    const colonIdx = hostPort.lastIndexOf(':');
+    if (colonIdx !== -1) {
+      host = hostPort.slice(0, colonIdx);
+      const parsedPort = Number.parseInt(hostPort.slice(colonIdx + 1), 10);
+      if (Number.isFinite(parsedPort) && parsedPort > 0) {
+        port = parsedPort;
+      }
+    }
+  }
+
+  if (!host) {
+    throw new Error('SUPABASE_DB_URL is missing a valid PostgreSQL host.');
+  }
+
+  const searchParams = new URLSearchParams(queryPart);
+  const sslMode = searchParams.get('sslmode')?.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1';
+  const ssl = isLocal || sslMode === 'disable' ? false : { rejectUnauthorized: false };
+
+  return { host, port, user, password, database, ssl, max: 10 };
+}
+
 function getPgPool(): Pool {
   if (pgPool) return pgPool;
   const connectionString = getSupabaseDbUrl();
   if (!connectionString) {
     throw new Error('SUPABASE_DB_URL is not configured.');
   }
-  pgPool = new Pool({
-    connectionString,
-    ssl: connectionString.includes('localhost') || connectionString.includes('127.0.0.1')
-      ? false
-      : { rejectUnauthorized: false },
-    max: 10,
-  });
+  const config = buildPgPoolConfig(connectionString);
+  pgPool = new Pool(config);
   return pgPool;
 }
 
@@ -220,8 +309,27 @@ export async function verifyDatabaseConnection(): Promise<void> {
     }
     return;
   }
+  const rawUrl = getSupabaseDbUrl()!;
+  const parsed = buildPgPoolConfig(rawUrl);
   const pool = getPgPool();
-  await pool.query('SELECT 1');
+  try {
+    await pool.query('SELECT 1');
+  } catch (err) {
+    await closeDb().catch(() => {});
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const pgCode = (err as { code?: string })?.code;
+    if (pgCode === '28P01' || /password authentication failed/i.test(rawMsg)) {
+      if (parsed.host.includes('pooler.supabase.com') && parsed.user === 'postgres') {
+        throw new Error(
+          'Supabase PostgreSQL authentication failed ("password authentication failed for user \\"postgres\\""). When connecting via a Supabase Pooler host (*.pooler.supabase.com), the username in SUPABASE_DB_URL must be "postgres.<project-ref>" (not plain "postgres"), and remove any brackets around [YOUR-PASSWORD].'
+        );
+      }
+      throw new Error(
+        `Supabase PostgreSQL authentication failed for user "${parsed.user}". Verify your database password in Supabase Project Settings -> Database, ensure [YOUR-PASSWORD] brackets are removed, and update SUPABASE_DB_URL.`
+      );
+    }
+    throw err;
+  }
 }
 
 export async function withTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {

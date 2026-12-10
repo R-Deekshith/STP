@@ -13,7 +13,7 @@ process.env.NODE_ENV = 'production';
 process.env.STP_ALLOW_LOCAL_FALLBACK = 'true';
 
 import { createStpServer } from '../server.ts';
-import { assertPersistenceConfiguration, closeDb, getDb } from '../src/server/db/database.ts';
+import { assertPersistenceConfiguration, buildPgPoolConfig, closeDb, getDb } from '../src/server/db/database.ts';
 import {
   aikidoAdapter,
   aquilaxAdapter,
@@ -1080,6 +1080,22 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     for (const tbl of tables) {
       assert.match(pgSchema, new RegExp(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY;`, 'i'));
     }
+  });
+
+  it('parses Supabase PostgreSQL URIs safely with unencoded password characters and rejects placeholder passwords', () => {
+    const parsedSpecial = buildPgPoolConfig(
+      'postgresql://postgres.projref123:p@ss#word?1/2%20@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=require'
+    );
+    assert.equal(parsedSpecial.user, 'postgres.projref123');
+    assert.equal(parsedSpecial.password, 'p@ss#word?1/2 ');
+    assert.equal(parsedSpecial.host, 'aws-0-ap-south-1.pooler.supabase.com');
+    assert.equal(parsedSpecial.port, 6543);
+    assert.equal(parsedSpecial.database, 'postgres');
+
+    assert.throws(
+      () => buildPgPoolConfig('postgresql://postgres:[YOUR-PASSWORD]@db.projref123.supabase.co:5432/postgres'),
+      /\[YOUR-PASSWORD\] placeholder/i
+    );
   });
 });
 

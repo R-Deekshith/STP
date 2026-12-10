@@ -1,0 +1,35 @@
+-- STP Migration 002: Ensure migration tracking table and PostgreSQL Row Level Security across all 20 tables
+-- Execute AFTER supabase/migrations/001_stp_schema.sql
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TEXT NOT NULL
+);
+
+ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspaces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_files ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scanner_registry ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scanner_configurations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scanner_connections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assessments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assessment_scanners ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assessment_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE findings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assessment_findings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE finding_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE remediation_notes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE integrations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE activity_logs ENABLE ROW LEVEL SECURITY;
+
+INSERT INTO schema_migrations (version, name, applied_at)
+VALUES
+  (1, '001_stp_api_only_schema', TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+  (2, '002_enable_postgres_rls', TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+ON CONFLICT (version) DO NOTHING;
