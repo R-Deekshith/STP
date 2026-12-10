@@ -1,0 +1,1085 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { after, before, describe, it } from 'node:test';
+import type { Server } from 'node:http';
+
+// Use isolated temporary SQLite fallback database for tests (when SUPABASE_DB_URL is not configured)
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stp-test-'));
+process.env.STP_DB_PATH = path.join(tempDir, 'stp-test.db');
+process.env.NODE_ENV = 'production';
+process.env.STP_ALLOW_LOCAL_FALLBACK = 'true';
+
+import { createStpServer } from '../server.ts';
+import { assertPersistenceConfiguration, closeDb, getDb } from '../src/server/db/database.ts';
+import {
+  aikidoAdapter,
+  aquilaxAdapter,
+  batchGitGuardianDocuments,
+  beaglesecurityAdapter,
+  gitguardianAdapter,
+  normalizeAquilaxFinding,
+  normalizeProbelyFinding,
+  probelyAdapter,
+} from '../src/server/providers/activeScanAdapters.ts';
+import { ALL_PROVIDER_ADAPTERS } from '../src/server/providers/registry.ts';
+import { githubAdapter } from '../src/server/providers/retrievalAdapters.ts';
+import { decryptSecret, encryptSecret, redactSensitiveText } from '../src/server/security/crypto.ts';
+import { validateSafeRemoteTarget } from '../src/server/security/ssrf.ts';
+import {
+  clearWorkspaceAssessmentPhases,
+  resolveAssessmentScannerStatusLabel,
+  resolveConnectionStatusLabel,
+  setProviderExecutionPhase,
+} from '../src/server/services/providerLifecycleState.ts';
+import { sanitizeArchiveEntryPath } from '../src/server/services/uploadService.ts';
+
+let server: Server;
+let baseUrl = '';
+
+function buildTestZip(outPath: string, entries: Array<{ name: string; content: string; mode?: number }>): void {
+  const pyScript = `
+import json, sys, zipfile
+out_path = sys.argv[1]
+entries = json.loads(sys.argv[2])
+with zipfile.ZipFile(out_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+    for item in entries:
+        zi = zipfile.ZipInfo(item['name'])
+        if 'mode' in item and item['mode'] is not None:
+            zi.create_system = 3
+            zi.external_attr = (item['mode'] << 16)
+        zf.writestr(zi, item['content'])
+`;
+  execFileSync('python3', ['-c', pyScript, outPath, JSON.stringify(entries)], { shell: false });
+}
+
+before(async () => {
+  const app = await createStpServer();
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as { port: number };
+      baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  if (server) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  await closeDb();
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+async function apiJson(route: string, options: { method?: string; token?: string; body?: unknown } = {}) {
+  const headers: Record<string, string> = {};
+  if (options.token) headers.Authorization = `Bearer ${options.token}`;
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${baseUrl}${route}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  const text = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // non-json response
+  }
+  return { status: res.status, json, text, headers: res.headers };
+}
+
+async function uploadZip(route: string, token: string, zipPath: string, filename = 'source.zip') {
+  const buf = fs.readFileSync(zipPath);
+  const form = new FormData();
+  form.append('archive', new Blob([buf], { type: 'application/zip' }), filename);
+  const res = await fetch(`${baseUrl}${route}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  const json = (await res.json()) as Record<string, unknown>;
+  return { status: res.status, json };
+}
+
+describe('STP API-Only Architecture & End-to-End Security Tests', () => {
+  let tokenA = '';
+  let tokenB = '';
+  let projectAId = '';
+  let assessment1Id = '';
+  let assessment2Id = '';
+  let firstFindingId = '';
+
+  it('reports API-only runtime status accurately on /health', async () => {
+    const res = await apiJson('/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.status, 'ok');
+    const runtime = res.json.runtimeStatus as {
+      architecture: string;
+      databaseMode: string;
+      storageMode: string;
+      supabaseDbConfigured: boolean;
+      supabaseStorageConfigured: boolean;
+    };
+    assert.equal(runtime.architecture, 'api_only');
+    assert.ok(runtime.databaseMode === 'local_sqlite_unconfigured' || runtime.databaseMode === 'supabase_postgres');
+    assert.ok(runtime.storageMode === 'local_temp_unconfigured' || runtime.storageMode === 'supabase_storage');
+  });
+
+  it('registers User A, rejects duplicate email, logs in, and supports Guest Workspace', async () => {
+    const reg = await apiJson('/auth/register', {
+      method: 'POST',
+      body: { email: 'alice@stp.local', name: 'Alice Security', password: 'StrongPassword!123', workspaceName: 'Alice Lab' },
+    });
+    assert.equal(reg.status, 201);
+    assert.ok(reg.json.token);
+    tokenA = String(reg.json.token);
+
+    const dup = await apiJson('/auth/register', {
+      method: 'POST',
+      body: { email: 'alice@stp.local', name: 'Alice Clone', password: 'StrongPassword!123' },
+    });
+    assert.equal(dup.status, 400);
+
+    const badLogin = await apiJson('/auth/login', {
+      method: 'POST',
+      body: { email: 'alice@stp.local', password: 'WrongPassword' },
+    });
+    assert.equal(badLogin.status, 401);
+
+    const guest = await apiJson('/auth/guest', { method: 'POST' });
+    assert.equal(guest.status, 201);
+    assert.ok(guest.json.token);
+    tokenB = String(guest.json.token);
+  });
+
+  it('enforces workspace isolation across projects, uploads, findings, and reports', async () => {
+    const unauth = await apiJson('/projects');
+    assert.equal(unauth.status, 401);
+
+    const created = await apiJson('/projects', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        name: 'Core Auth Service',
+        description: 'Node and Python API',
+        projectType: 'Source Code',
+        allowedTargets: ['api.example.com'],
+      },
+    });
+    assert.equal(created.status, 201);
+    projectAId = (created.json.project as { id: string }).id;
+
+    // Guest User B must NOT access User A's project
+    const crossRead = await apiJson(`/projects/${projectAId}`, { token: tokenB });
+    assert.equal(crossRead.status, 404);
+
+    const listB = await apiJson('/projects', { token: tokenB });
+    assert.equal((listB.json.items as unknown[]).length, 0);
+  });
+
+  it('rejects unsafe ZIP archives (path traversal, absolute paths, symlinks, malformed)', async () => {
+    const base = path.join(tempDir, 'extract-test');
+    assert.throws(() => sanitizeArchiveEntryPath('../etc/passwd', base), /path traversal/i);
+    assert.throws(() => sanitizeArchiveEntryPath('/etc/shadow', base), /absolute path/i);
+    assert.throws(() => sanitizeArchiveEntryPath('C:\\windows\\win.ini', base), /absolute path/i);
+
+    const traversalZip = path.join(tempDir, 'traversal.zip');
+    buildTestZip(traversalZip, [{ name: '../../evil.txt', content: 'pwn' }]);
+    const res1 = await uploadZip(`/uploads/projects/${projectAId}/zip`, tokenA, traversalZip, 'traversal.zip');
+    assert.equal(res1.status, 400);
+
+    const symlinkZip = path.join(tempDir, 'symlink.zip');
+    buildTestZip(symlinkZip, [{ name: 'link.txt', content: '/etc/passwd', mode: 0o120777 }]);
+    const res2 = await uploadZip(`/uploads/projects/${projectAId}/zip`, tokenA, symlinkZip, 'symlink.zip');
+    assert.equal(res2.status, 400);
+
+    const badZip = path.join(tempDir, 'malformed.zip');
+    fs.writeFileSync(badZip, 'not a real zip file');
+    const res3 = await uploadZip(`/uploads/projects/${projectAId}/zip`, tokenA, badZip, 'malformed.zip');
+    assert.equal(res3.status, 400);
+  });
+
+  it('exposes all 13 official API providers, omits all removed local/CLI engines, and labels capability modes accurately', async () => {
+    const res = await apiJson('/scanners?refresh=true', { token: tokenA });
+    assert.equal(res.status, 200);
+    const providers = res.json.items as Array<{
+      id: string;
+      status: string;
+      capabilityMode: string;
+      binaryName: string | null;
+    }>;
+
+    assert.equal(providers.length, 13, 'Expected 13 official API providers');
+
+    const removedIds = [
+      'stp-sast',
+      'stp-secrets',
+      'stp-iac',
+      'stp-tls',
+      'semgrep-cli',
+      'trivy-cli',
+      'gitleaks-cli',
+      'bandit-cli',
+      'nuclei',
+    ];
+    for (const oldId of removedIds) {
+      assert.equal(providers.find((p) => p.id === oldId), undefined, `Obsolete local/CLI engine ${oldId} must be removed`);
+    }
+
+    const expectedActive = ['aquilax', 'gitguardian', 'aikido', 'probely', 'beaglesecurity'];
+    const expectedRetrieval = ['snyk', 'semgrep', 'sonarcloud', 'stackhawk', 'github'];
+    const expectedIntel = ['osv', 'epss', 'kev'];
+
+    for (const id of expectedActive) {
+      const p = providers.find((item) => item.id === id);
+      assert.ok(p, `Missing active scan provider ${id}`);
+      assert.equal(p.capabilityMode, 'active_scan');
+      assert.equal(p.status, 'Not configured');
+      assert.equal(p.binaryName, null);
+    }
+
+    for (const id of expectedRetrieval) {
+      const p = providers.find((item) => item.id === id);
+      assert.ok(p, `Missing retrieval provider ${id}`);
+      assert.equal(p.capabilityMode, 'finding_retrieval');
+      assert.equal(p.status, 'Not configured');
+      assert.equal(p.binaryName, null);
+    }
+
+    for (const id of expectedIntel) {
+      const p = providers.find((item) => item.id === id);
+      assert.ok(p, `Missing intelligence feed ${id}`);
+      assert.equal(p.capabilityMode, 'vuln_intelligence');
+      assert.equal(p.status, 'Connected');
+    }
+
+    const intRes = await apiJson('/integrations', { token: tokenA });
+    assert.equal(intRes.status, 200);
+    const integrations = intRes.json.items as Array<{ provider: string; capabilityMode: string; status: string }>;
+    assert.equal(integrations.length, 10, 'Expected 10 authenticated provider integrations');
+  });
+
+  it('refuses silent local storage fallback in production unless STP_ALLOW_LOCAL_FALLBACK=true', () => {
+    const prevAllow = process.env.STP_ALLOW_LOCAL_FALLBACK;
+    const prevDb = process.env.SUPABASE_DB_URL;
+    const prevUrl = process.env.SUPABASE_URL;
+    const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    try {
+      delete process.env.STP_ALLOW_LOCAL_FALLBACK;
+      delete process.env.SUPABASE_DB_URL;
+      delete process.env.SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      assert.throws(() => assertPersistenceConfiguration(), /Production mode refuses to fall back/i);
+    } finally {
+      if (prevAllow !== undefined) process.env.STP_ALLOW_LOCAL_FALLBACK = prevAllow;
+      if (prevDb !== undefined) process.env.SUPABASE_DB_URL = prevDb;
+      if (prevUrl !== undefined) process.env.SUPABASE_URL = prevUrl;
+      if (prevKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+    }
+  });
+
+  it('validates provider tokens against all 10 live APIs and rejects invalid credentials honestly', async () => {
+    const res = await apiJson('/integrations/github/connect', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        token: 'ghp_invalid_dummy_token_for_negative_check',
+        config: {
+          repoOwner: 'octocat',
+          repoName: 'Hello-World',
+        },
+      },
+    });
+    assert.equal(res.status, 200);
+    const integration = res.json.integration as { status: string; hasCredentials: boolean; errorMessage: string | null };
+    assert.equal(integration.status, 'Authentication failed');
+    assert.equal(integration.hasCredentials, false);
+    assert.ok(integration.errorMessage);
+
+    // Live HTTPS check across all 10 credentialed provider adapters (must fail closed, never 404/405/Connected)
+    const tokenAdapters = ALL_PROVIDER_ADAPTERS.filter((a) => a.requiresToken);
+    assert.equal(tokenAdapters.length, 10);
+
+    const probeResults = await Promise.all(
+      tokenAdapters.map(async (adapter) => {
+        const cfg =
+          adapter.id === 'beaglesecurity'
+            ? { applicationToken: 'invalid_probe_app' }
+            : adapter.id === 'github'
+            ? { repoOwner: 'octocat', repoName: 'Hello-World' }
+            : {};
+        const result = await adapter.validateConnection('invalid_probe_token', cfg);
+        return { id: adapter.id, result };
+      })
+    );
+
+    for (const { id, result } of probeResults) {
+      assert.equal(result.valid, false, `${id} must reject invalid probe token`);
+      assert.notEqual(result.status, 'Connected', `${id} must never report Connected for invalid token`);
+      assert.ok(
+        result.status === 'Authentication failed' || result.status === 'Insufficient permissions',
+        `${id} expected auth/permission rejection status, got "${result.status}" (${result.message})`
+      );
+      assert.ok(!result.message.includes('HTTP 404') && !result.message.includes('HTTP 405'), `${id} endpoint returned wrong route/method: ${result.message}`);
+    }
+  });
+
+  it('runs real OSV.dev lookup on uploaded manifests and enriches with FIRST EPSS & CISA KEV', async () => {
+    const vulnZip = path.join(tempDir, 'deps-v1.zip');
+    buildTestZip(vulnZip, [
+      {
+        name: 'package.json',
+        content: JSON.stringify(
+          {
+            name: 'stp-test-app',
+            version: '1.0.0',
+            dependencies: {
+              lodash: '4.17.20',
+              axios: '0.21.1',
+            },
+          },
+          null,
+          2
+        ),
+      },
+    ]);
+
+    const up = await uploadZip(`/uploads/projects/${projectAId}/zip`, tokenA, vulnZip, 'deps-v1.zip');
+    assert.equal(up.status, 201);
+
+    // Must require authorization confirmation
+    const unconfirmed = await apiJson('/assessments', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        projectId: projectAId,
+        name: 'Unauthorized Lookup',
+        categories: ['Dependency Vulnerability Analysis'],
+        scannerIds: ['osv'],
+        authorizationConfirmed: false,
+      },
+    });
+    assert.equal(unconfirmed.status, 400);
+
+    // Must reject running unconfigured credentialed provider
+    const unconfiguredScan = await apiJson('/assessments', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        projectId: projectAId,
+        name: 'Unconfigured AquilaX Scan',
+        categories: ['SAST'],
+        scannerIds: ['aquilax'],
+        authorizationConfirmed: true,
+      },
+    });
+    assert.equal(unconfiguredScan.status, 400);
+
+    // Run real OSV.dev + EPSS + KEV assessment
+    const start = await apiJson('/assessments', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        projectId: projectAId,
+        name: 'Baseline OSV + Intelligence Lookup',
+        categories: ['Dependency Vulnerability Analysis', 'Vulnerability Intelligence'],
+        scannerIds: ['osv', 'epss', 'kev'],
+        authorizationConfirmed: true,
+        configuration: { cves: ['CVE-2021-44228'] },
+      },
+    });
+    assert.equal(start.status, 202);
+    assessment1Id = (start.json.assessment as { id: string }).id;
+
+    let finalStatus = 'queued';
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      const check = await apiJson(`/assessments/${assessment1Id}`, { token: tokenA });
+      finalStatus = (check.json.assessment as { status: string }).status;
+      if (finalStatus === 'completed' || finalStatus === 'failed') break;
+    }
+    assert.equal(finalStatus, 'completed');
+
+    const findingsRes = await apiJson(`/findings?projectId=${projectAId}&limit=100`, { token: tokenA });
+    const findings = findingsRes.json.items as Array<{
+      id: string;
+      title: string;
+      scannerId: string;
+      cveReference: string | null;
+      epssScore: number | null;
+      epssPercentile: number | null;
+      isKev: boolean;
+      kevDueDate: string | null;
+    }>;
+    assert.ok(findings.length >= 2, `Expected >= 2 real OSV/intelligence findings, got ${findings.length}`);
+    firstFindingId = findings[0].id;
+
+    const osvFinding = findings.find((f) => f.scannerId === 'osv');
+    assert.ok(osvFinding, 'Expected real OSV.dev dependency finding');
+
+    const kevFinding = findings.find((f) => f.cveReference === 'CVE-2021-44228' && f.isKev);
+    assert.ok(kevFinding, 'Expected CVE-2021-44228 CISA KEV finding');
+    assert.ok(kevFinding.kevDueDate, 'Expected CISA KEV due date');
+    assert.ok(
+      typeof kevFinding.epssScore === 'number' && kevFinding.epssScore > 0.5,
+      `Expected live FIRST EPSS score > 0.5 for CVE-2021-44228, got ${kevFinding.epssScore}`
+    );
+  });
+
+  it('updates finding status, adds remediation note, and compares patched vs baseline OSV assessments', async () => {
+    const statusUpd = await apiJson('/findings/status', {
+      method: 'PATCH',
+      token: tokenA,
+      body: { findingIds: [firstFindingId], status: 'Confirmed' },
+    });
+    assert.equal(statusUpd.status, 200);
+    assert.equal(statusUpd.json.updatedCount, 1);
+
+    const noteRes = await apiJson(`/findings/${firstFindingId}/notes`, {
+      method: 'POST',
+      token: tokenA,
+      body: { content: 'Confirmed via live OSV.dev and EPSS check; upgrading dependencies.' },
+    });
+    assert.equal(noteRes.status, 201);
+
+    // Upload patched dependencies (lodash 4.17.21, axios 1.7.9)
+    const v2Zip = path.join(tempDir, 'deps-v2.zip');
+    buildTestZip(v2Zip, [
+      {
+        name: 'package.json',
+        content: JSON.stringify(
+          {
+            name: 'stp-test-app',
+            version: '1.0.1',
+            dependencies: {
+              lodash: '4.17.21',
+              axios: '1.7.9',
+            },
+          },
+          null,
+          2
+        ),
+      },
+    ]);
+    const up2 = await uploadZip(`/uploads/projects/${projectAId}/zip`, tokenA, v2Zip, 'deps-v2.zip');
+    assert.equal(up2.status, 201);
+
+    const start2 = await apiJson('/assessments', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        projectId: projectAId,
+        name: 'Post-Upgrade OSV Lookup',
+        categories: ['Dependency Vulnerability Analysis'],
+        scannerIds: ['osv'],
+        authorizationConfirmed: true,
+      },
+    });
+    assert.equal(start2.status, 202);
+    assessment2Id = (start2.json.assessment as { id: string }).id;
+
+    let finalStatus = 'queued';
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      const check = await apiJson(`/assessments/${assessment2Id}`, { token: tokenA });
+      finalStatus = (check.json.assessment as { status: string }).status;
+      if (finalStatus === 'completed' || finalStatus === 'failed') break;
+    }
+    assert.equal(finalStatus, 'completed');
+
+    const cmp = await apiJson(`/assessments/compare?baselineId=${assessment1Id}&currentId=${assessment2Id}`, {
+      token: tokenA,
+    });
+    assert.equal(cmp.status, 200);
+    const summary = (cmp.json.comparison as { summary: { fixedCount: number } }).summary;
+    assert.ok(summary.fixedCount >= 1, `Expected fixed findings after dependency upgrade, got ${summary.fixedCount}`);
+  });
+
+  it('generates reports and exports valid PDF, JSON, Markdown, and CSV files including EPSS/KEV fields', async () => {
+    const createRpt = await apiJson('/reports', {
+      method: 'POST',
+      token: tokenA,
+      body: { title: 'Q4 API-Only Security Report', scopeType: 'project', projectId: projectAId },
+    });
+    assert.equal(createRpt.status, 201);
+    const reportId = (createRpt.json.report as { id: string }).id;
+
+    for (const fmt of ['json', 'markdown', 'csv', 'pdf']) {
+      const res = await fetch(`${baseUrl}/reports/${reportId}/export?format=${fmt}`, {
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      assert.equal(res.status, 200);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (fmt === 'pdf') {
+        assert.equal(buf.subarray(0, 5).toString('utf8'), '%PDF-');
+      } else if (fmt === 'markdown') {
+        const md = buf.toString('utf8');
+        assert.ok(md.includes('# Q4 API-Only Security Report'));
+        assert.ok(md.includes('CISA KEV'));
+      } else if (fmt === 'csv') {
+        const csv = buf.toString('utf8');
+        assert.ok(csv.includes('ID,Fingerprint,Title'));
+        assert.ok(csv.includes('EPSS Score,CISA KEV,KEV Due Date'));
+      } else {
+        const parsed = JSON.parse(buf.toString('utf8')) as { title: string; findings: unknown[] };
+        assert.equal(parsed.title, 'Q4 API-Only Security Report');
+        assert.ok(parsed.findings.length > 0);
+      }
+    }
+  });
+
+  it('supports loading and clearing clearly labeled Demo Mode data', async () => {
+    const loadRes = await apiJson('/workspaces/demo/load', { method: 'POST', token: tokenB });
+    assert.equal(loadRes.status, 201);
+
+    const projRes = await apiJson('/projects', { token: tokenB });
+    const items = projRes.json.items as Array<{ isDemo: boolean; name: string }>;
+    assert.ok(items.some((p) => p.isDemo && p.name.includes('[DEMO]')));
+
+    const clearRes = await apiJson('/workspaces/demo/clear', { method: 'DELETE', token: tokenB });
+    assert.equal(clearRes.status, 200);
+  });
+
+  it('enforces SSRF protection, credential encryption, and activity logging', async () => {
+    await assert.rejects(() => validateSafeRemoteTarget('http://127.0.0.1:8080', ['127.0.0.1']), /SSRF/i);
+    await assert.rejects(() => validateSafeRemoteTarget('http://169.254.169.254/latest', ['169.254.169.254']), /SSRF/i);
+    await assert.rejects(() => validateSafeRemoteTarget('https://unlisted.example.com', ['allowed.example.com']), /allowlist/i);
+
+    const secret = 'ghp_1234567890abcdefghijklmnop';
+    const enc = encryptSecret(secret);
+    assert.notEqual(enc, secret);
+    assert.equal(decryptSecret(enc), secret);
+    assert.ok(!redactSensitiveText(`token=${secret}`).includes(secret));
+
+    const actRes = await apiJson('/activity', { token: tokenA });
+    assert.equal(actRes.status, 200);
+    assert.ok((actRes.json.items as unknown[]).length >= 3);
+  });
+
+  it('normalizes Probely object evidence/severity 40, AquilaX schema fields, and GitGuardian 2MB multiscan batches safely', () => {
+    // 1. Probely object evidence + severity 40 + redaction
+    const probelyFinding = normalizeProbelyFinding(
+      {
+        id: 'prob-99',
+        severity: 40,
+        url: 'https://target.example.com/login',
+        evidence: { request: 'GET /login', response: 'token=ghp_1234567890abcdefghijklmnop' },
+        definition: { name: 'SQL Injection', desc: 'SQLi test', fix: 'Use parameterized queries', cwe: 89 },
+      },
+      'tgt-123'
+    );
+    assert.equal(probelyFinding.severity, 'Critical');
+    assert.equal(probelyFinding.cweReference, 'CWE-89');
+    assert.ok(!probelyFinding.technicalEvidence.includes('ghp_1234567890abcdefghijklmnop'));
+    assert.ok(probelyFinding.technicalEvidence.includes('GET /login'));
+
+    // 2. AquilaX schema mapping (finding_id, vulnerability, cwe_id, path)
+    const axFinding = normalizeAquilaxFinding(
+      {
+        finding_id: 'f-404',
+        vulnerability: 'Hardcoded JWT Secret',
+        cwe_id: 798,
+        path: 'src/auth.ts',
+        line: '42',
+        severity: 'high',
+        scanner: 'secret-scanner',
+      },
+      0,
+      'scan-abc',
+      'https://github.com/org/repo'
+    );
+    assert.equal(axFinding.ruleId, 'AX-f-404');
+    assert.equal(axFinding.title, 'Hardcoded JWT Secret');
+    assert.equal(axFinding.cweReference, 'CWE-798');
+    assert.equal(axFinding.affectedComponent, 'src/auth.ts');
+    assert.equal(axFinding.lineNumber, 42);
+    assert.equal(axFinding.severity, 'High');
+
+    // 3. GitGuardian multiscan batch byte budget & >1MB exclusion
+    const bigDoc = { filename: 'bundle.min.js', document: 'a'.repeat(960_000) };
+    const med1 = { filename: 'a.ts', document: 'b'.repeat(750_000) };
+    const med2 = { filename: 'b.ts', document: 'c'.repeat(750_000) };
+    const { batches, skippedFiles } = batchGitGuardianDocuments([bigDoc, med1, med2], 20, 1_400_000);
+    assert.deepEqual(skippedFiles, ['bundle.min.js']);
+    assert.equal(batches.length, 2, 'Two 750KB docs must split across 2 batches to stay under GitGuardian 2MB limit');
+  });
+
+  it('accurately documents free-plan limits, maps all 7 lifecycle statuses, and redacts JWT/Header secrets', () => {
+    assert.match(probelyAdapter.pricingQuotaNotes, /5 targets/i);
+    assert.match(probelyAdapter.pricingQuotaNotes, /Lightning Scans/i);
+    assert.match(aquilaxAdapter.pricingQuotaNotes, /Secrets, PII, Compliance & Code Quality/i);
+    assert.match(aquilaxAdapter.pricingQuotaNotes, /Premium/i);
+    assert.match(aquilaxAdapter.pricingQuotaNotes, /Ultimate/i);
+    assert.match(gitguardianAdapter.pricingQuotaNotes, /rolling 30-day/i);
+    assert.match(githubAdapter.pricingQuotaNotes, /secondary rate limit/i);
+
+    // Verify all 7 lifecycle statuses
+    assert.equal(resolveConnectionStatusLabel('Not configured', null), 'Not Connected');
+    assert.equal(resolveConnectionStatusLabel('Connected', null), 'Connected');
+    setProviderExecutionPhase('ws1', 'a1', 'probely', 'Scan Submitted');
+    assert.equal(resolveAssessmentScannerStatusLabel('running', 'Scan Submitted'), 'Scan Submitted');
+    setProviderExecutionPhase('ws1', 'a1', 'probely', 'Running');
+    assert.equal(resolveAssessmentScannerStatusLabel('running', 'Running'), 'Running');
+    assert.equal(resolveAssessmentScannerStatusLabel('completed', null), 'Completed');
+    assert.equal(resolveAssessmentScannerStatusLabel('partially_completed', null), 'Completed with Errors');
+    assert.equal(resolveAssessmentScannerStatusLabel('failed', null), 'Failed');
+    clearWorkspaceAssessmentPhases('ws1', 'a1');
+
+    // Secret & header token redaction
+    const leaked = redactSensitiveText(
+      'Authorization: JWT eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.signature123 X-AX-KEY: ax_secret_val_999 ggat_abcdef1234567890'
+    );
+    assert.ok(!leaked.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'));
+    assert.ok(!leaked.includes('ax_secret_val_999'));
+    assert.ok(!leaked.includes('ggat_abcdef1234567890'));
+  });
+
+  it('handles HTTP error paths cleanly (401 auth, 402/403 plan/perm, 429 rate-limit, GitHub secondary limit, timeout, remote failure)', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      // 1. AquilaX Free-plan DAST URL rejection (HTTP 402 plan_required)
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: 'plan_required', message: 'Ultimate plan needed' }), {
+          status: 402,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+
+      await assert.rejects(
+        () =>
+          aquilaxAdapter.execute({
+            workspaceId: 'w1',
+            projectId: 'p1',
+            projectName: 'Web App',
+            projectType: 'Web Application',
+            repositoryUrl: null,
+            repositoryBranch: null,
+            targetUrl: 'https://example.com',
+            allowedTargets: ['example.com'],
+            extractDir: null,
+            zipFilePath: null,
+            token: 'ax_tok',
+            providerConfig: { organization: 'org1', groupId: 'grp1' },
+            assessmentConfig: {},
+          }),
+        /Ultimate plan/i
+      );
+
+      // 2. GitHub secondary rate-limit on HTTP 403 + Retry-After
+      globalThis.fetch = (async (input) => {
+        const url = String(input);
+        if (url.endsWith('/user')) {
+          return new Response(JSON.stringify({ login: 'tester' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (url.includes('/repos/octocat/Hello-World') && !url.includes('/alerts')) {
+          return new Response(JSON.stringify({ private: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ message: 'You have exceeded a secondary rate limit' }), {
+          status: 403,
+          headers: { 'Retry-After': '60', 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const ghRate = await githubAdapter.validateConnection('ghp_test', { repoOwner: 'octocat', repoName: 'Hello-World' });
+      assert.equal(ghRate.valid, false);
+      assert.equal(ghRate.status, 'Rate limited');
+      assert.match(ghRate.message, /Retry after 60s/i);
+
+      // 3. GitGuardian 429 quota exhaustion
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ detail: 'Quota exceeded' }), {
+          status: 429,
+          headers: { 'Retry-After': '120' },
+        })) as typeof fetch;
+
+      const ggRate = await gitguardianAdapter.validateConnection('gg_tok', {});
+      assert.equal(ggRate.status, 'Rate limited');
+
+      // 4. Probely 403 insufficient permissions & remote failure status
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ detail: 'Permission denied' }), { status: 403 })) as typeof fetch;
+      await assert.rejects(
+        () =>
+          probelyAdapter.execute({
+            workspaceId: 'w1',
+            projectId: 'p1',
+            projectName: 'API',
+            projectType: 'API',
+            repositoryUrl: null,
+            repositoryBranch: null,
+            targetUrl: 'https://example.com',
+            allowedTargets: ['example.com'],
+            extractDir: null,
+            zipFilePath: null,
+            token: 'jwt_tok',
+            providerConfig: { targetId: 't1' },
+            assessmentConfig: {},
+          }),
+        /plan or permissions \(HTTP 403\)/i
+      );
+
+      // 5. Timeout / AbortError handling
+      const abortCtrl = new AbortController();
+      abortCtrl.abort();
+      await assert.rejects(
+        () =>
+          gitguardianAdapter.execute({
+            workspaceId: 'w1',
+            projectId: 'p1',
+            projectName: 'App',
+            projectType: 'Source Code',
+            repositoryUrl: null,
+            repositoryBranch: null,
+            targetUrl: null,
+            allowedTargets: [],
+            extractDir: null,
+            zipFilePath: null,
+            token: 'gg_tok',
+            providerConfig: {},
+            assessmentConfig: { fetchOnly: true },
+            signal: abortCtrl.signal,
+          }),
+        /aborted|cancelled/i
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('persists projects, assessments, and findings across application restarts', async () => {
+    // Shut down current Express server & DB connection, then boot a fresh instance pointing to same STP_DB_PATH
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closeDb();
+
+    const restartedApp = await createStpServer();
+    await new Promise<void>((resolve) => {
+      server = restartedApp.listen(0, '127.0.0.1', () => {
+        const addr = server.address() as { port: number };
+        baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+        resolve();
+      });
+    });
+
+    const prjCheck = await apiJson(`/projects/${projectAId}`, { token: tokenA });
+    assert.equal(prjCheck.status, 200);
+    assert.equal((prjCheck.json.project as { name: string }).name, 'Core Auth Service');
+
+    const asmtCheck = await apiJson(`/assessments/${assessment1Id}`, { token: tokenA });
+    assert.equal(asmtCheck.status, 200);
+    const persistedAsmt = asmtCheck.json.assessment as { status: string; scanners: Array<{ statusLabel?: string }> };
+    assert.equal(persistedAsmt.status, 'completed');
+    assert.ok(persistedAsmt.scanners.every((s) => s.statusLabel === 'Completed'));
+
+    const fndCheck = await apiJson(`/findings?projectId=${projectAId}`, { token: tokenA });
+    assert.equal(fndCheck.status, 200);
+    assert.ok((fndCheck.json.items as unknown[]).length >= 2);
+  });
+
+  it('enforces RBAC viewer restrictions, rejects SSRF/javascript project URLs, blocks query-token SSE, guards NaN queries, and locks down CORS', async () => {
+    // 1. SSRF & unsafe scheme rejection on project creation/update
+    for (const unsafeUrl of [
+      'http://127.0.0.1:8080/admin',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://localhost:3000',
+      'javascript:alert(1)',
+    ]) {
+      const badProj = await apiJson('/projects', {
+        method: 'POST',
+        token: tokenA,
+        body: { name: 'Unsafe Target Test', projectType: 'Web Application', targetUrl: unsafeUrl },
+      });
+      assert.equal(badProj.status, 400, `Expected 400 rejecting unsafe URL: ${unsafeUrl}`);
+
+      const badPatch = await apiJson(`/projects/${projectAId}`, {
+        method: 'PATCH',
+        token: tokenA,
+        body: { targetUrl: unsafeUrl },
+      });
+      assert.equal(badPatch.status, 400, `Expected 400 rejecting unsafe PATCH URL: ${unsafeUrl}`);
+    }
+
+    // 2. Bearer-only SSE stream (query ?token= must be rejected)
+    const sseNoHeader = await fetch(`${baseUrl}/assessments/${assessment1Id}/stream?token=${encodeURIComponent(tokenA)}`);
+    assert.equal(sseNoHeader.status, 401);
+
+    const sseCtrl = new AbortController();
+    const sseWithHeader = await fetch(`${baseUrl}/assessments/${assessment1Id}/stream`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+      signal: sseCtrl.signal,
+    });
+    assert.equal(sseWithHeader.status, 200);
+    assert.match(sseWithHeader.headers.get('content-type') || '', /text\/event-stream/i);
+    sseCtrl.abort();
+
+    // 3. NaN pagination query safety & invalid report scope rejection
+    const nanFindings = await apiJson('/findings?limit=abc&offset=xyz', { token: tokenA });
+    assert.equal(nanFindings.status, 200);
+    const nanActivity = await apiJson('/activity?limit=NaN&offset=oops', { token: tokenA });
+    assert.equal(nanActivity.status, 200);
+
+    const badReportScope = await apiJson('/reports', {
+      method: 'POST',
+      token: tokenA,
+      body: { title: 'Missing Project Scope', scopeType: 'project' },
+    });
+    assert.equal(badReportScope.status, 400);
+
+    // 4. Strict origin-aware CORS policy (untrusted origin denied, no wildcard *)
+    const evilCors = await fetch(`${baseUrl}/projects`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.attacker.example' },
+    });
+    assert.equal(evilCors.status, 403);
+    assert.equal(evilCors.headers.get('access-control-allow-origin'), null);
+
+    // 5. RBAC role enforcement ('viewer' read allowed, mutations denied 403)
+    const viewerReg = await apiJson('/auth/register', {
+      method: 'POST',
+      body: { email: 'viewer@stp.local', name: 'Viewer Member', password: 'StrongPassword!123', workspaceName: 'Viewer WS' },
+    });
+    assert.equal(viewerReg.status, 201);
+    const viewerToken = String(viewerReg.json.token);
+    const viewerWsId = (viewerReg.json.workspace as { id: string }).id;
+    const viewerUserId = (viewerReg.json.user as { id: string }).id;
+
+    const db = getDb();
+    await db.run(
+      `UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND user_id = ?`,
+      viewerWsId,
+      viewerUserId
+    );
+
+    const viewerRead = await apiJson('/projects', { token: viewerToken });
+    assert.equal(viewerRead.status, 200);
+
+    const viewerMutateProj = await apiJson('/projects', {
+      method: 'POST',
+      token: viewerToken,
+      body: { name: 'Forbidden Viewer Project', projectType: 'Source Code' },
+    });
+    assert.equal(viewerMutateProj.status, 403);
+
+    const viewerConnectInt = await apiJson('/integrations/github/connect', {
+      method: 'POST',
+      token: viewerToken,
+      body: { token: 'ghp_1234', config: { repoOwner: 'octocat', repoName: 'Hello-World' } },
+    });
+    assert.equal(viewerConnectInt.status, 403);
+  });
+
+  it('handles Aikido malformed JSON, AquilaX/Probely/Beagle poll failures, serverless scan resumption, and RLS schema checks', async () => {
+    // 1. Aikido malformed JSON credential test
+    const badAikido = await aikidoAdapter.validateConnection('{bad-json', {});
+    assert.equal(badAikido.valid, false);
+    assert.match(badAikido.message, /malformed JSON/i);
+
+    const origFetch = globalThis.fetch;
+    try {
+      // 2. Probely resumeRemoteScanId defers when queued and throws explicitly on 401/403 poll
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ id: 'scan_p1', status: 'queued' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+
+      const probelyQueued = await probelyAdapter.execute({
+        workspaceId: 'w1',
+        projectId: 'p1',
+        projectName: 'API',
+        projectType: 'API',
+        repositoryUrl: null,
+        repositoryBranch: null,
+        targetUrl: 'https://example.com',
+        allowedTargets: ['example.com'],
+        extractDir: null,
+        zipFilePath: null,
+        token: 'jwt_tok',
+        providerConfig: { targetId: 't1' },
+        assessmentConfig: { resumeRemoteScanId: 'scan_p1' },
+      });
+      assert.equal(probelyQueued.deferredRemotePoll, true);
+
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ detail: 'Token revoked' }), { status: 401 })) as typeof fetch;
+
+      await assert.rejects(
+        () =>
+          probelyAdapter.execute({
+            workspaceId: 'w1',
+            projectId: 'p1',
+            projectName: 'API',
+            projectType: 'API',
+            repositoryUrl: null,
+            repositoryBranch: null,
+            targetUrl: 'https://example.com',
+            allowedTargets: ['example.com'],
+            extractDir: null,
+            zipFilePath: null,
+            token: 'jwt_tok',
+            providerConfig: { targetId: 't1' },
+            assessmentConfig: { resumeRemoteScanId: 'scan_p1' },
+          }),
+        /HTTP 401/i
+      );
+
+      // 3. Beagle Security 401 during resume poll throws explicitly
+      globalThis.fetch = (async () => new Response(JSON.stringify({ status: 'NOT_AUTHORIZED' }), { status: 401 })) as typeof fetch;
+      await assert.rejects(
+        () =>
+          beaglesecurityAdapter.execute({
+            workspaceId: 'w1',
+            projectId: 'p1',
+            projectName: 'API',
+            projectType: 'API',
+            repositoryUrl: null,
+            repositoryBranch: null,
+            targetUrl: 'https://example.com',
+            allowedTargets: ['example.com'],
+            extractDir: null,
+            zipFilePath: null,
+            token: 'beagle_tok',
+            providerConfig: { applicationToken: 'app_tok' },
+            assessmentConfig: { resumeRemoteScanId: 'res_tok_1' },
+          }),
+        /HTTP 401/i
+      );
+
+      // 4. Serverless dual-mode scan submission & GET poll resumption with AquilaX mock
+      process.env.STP_SERVERLESS_EXECUTION = 'true';
+      let axRemoteCompleted = false;
+      globalThis.fetch = (async (input, init) => {
+        const url = String(input);
+        if (url.startsWith(baseUrl)) {
+          return origFetch(input, init);
+        }
+        if (url.includes('/api/v2/profile')) {
+          return new Response(JSON.stringify({ organizations: [{ id: 'org_svl' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/v2/organization/org_svl/groups')) {
+          return new Response(JSON.stringify({ groups: [{ id: 'grp_svl' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/v2/scan?') && !url.includes('/status') && !url.includes('/scan/ax_svl_99')) {
+          return new Response(JSON.stringify({ scan_id: 'ax_svl_99' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/v2/scan/ax_svl_99/status')) {
+          return new Response(JSON.stringify({ status: axRemoteCompleted ? 'COMPLETED' : 'RUNNING' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/api/v2/scan/ax_svl_99?')) {
+          return new Response(
+            JSON.stringify({
+              findings: [
+                {
+                  finding_id: 'ax-f1',
+                  vulnerability: 'Serverless Polled Secret Exposure',
+                  severity: 'High',
+                  path: 'src/config.ts',
+                  line: 12,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }) as typeof fetch;
+
+      const axConn = await apiJson('/integrations/aquilax/connect', {
+        method: 'POST',
+        token: tokenA,
+        body: { token: 'ax_valid_mock_tok', config: { organization: 'org_svl', groupId: 'grp_svl' } },
+      });
+      assert.equal(axConn.status, 200);
+      assert.equal((axConn.json.integration as { status: string }).status, 'Connected');
+
+      const svlProj = await apiJson('/projects', {
+        method: 'POST',
+        token: tokenA,
+        body: {
+          name: 'Serverless Git Repo',
+          projectType: 'Source Code',
+          repositoryUrl: 'https://github.com/octocat/Hello-World',
+        },
+      });
+      assert.equal(svlProj.status, 201);
+      const svlProjId = (svlProj.json.project as { id: string }).id;
+
+      const svlStart = await apiJson('/assessments', {
+        method: 'POST',
+        token: tokenA,
+        body: {
+          projectId: svlProjId,
+          name: 'Serverless AquilaX Run',
+          categories: ['SAST'],
+          scannerIds: ['aquilax'],
+          authorizationConfirmed: true,
+        },
+      });
+      assert.equal(svlStart.status, 202);
+      const svlAsmt = svlStart.json.assessment as {
+        id: string;
+        status: string;
+        scanners: Array<{ remoteScanId?: string; status: string }>;
+      };
+      assert.equal(svlAsmt.status, 'running');
+      assert.equal(svlAsmt.scanners[0]?.remoteScanId, 'ax_svl_99');
+
+      axRemoteCompleted = true;
+      const svlPoll = await apiJson(`/assessments/${svlAsmt.id}`, { token: tokenA });
+      assert.equal(svlPoll.status, 200);
+      const completedAsmt = svlPoll.json.assessment as {
+        status: string;
+        summary: { totalFindings: number };
+      };
+      assert.equal(completedAsmt.status, 'completed');
+      assert.equal(completedAsmt.summary.totalFindings, 1);
+    } finally {
+      delete process.env.STP_SERVERLESS_EXECUTION;
+      globalThis.fetch = origFetch;
+    }
+
+    // 5. Verify Supabase PostgreSQL schema enables RLS on every application table
+    const pgSchema = fs.readFileSync(path.resolve(process.cwd(), 'supabase', 'migrations', '001_stp_schema.sql'), 'utf8');
+    const tables = [
+      'users',
+      'workspaces',
+      'workspace_members',
+      'sessions',
+      'projects',
+      'project_files',
+      'scanner_registry',
+      'scanner_configurations',
+      'scanner_connections',
+      'assessments',
+      'assessment_scanners',
+      'assessment_jobs',
+      'findings',
+      'assessment_findings',
+      'finding_events',
+      'remediation_notes',
+      'integrations',
+      'reports',
+      'activity_logs',
+    ];
+    for (const tbl of tables) {
+      assert.match(pgSchema, new RegExp(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY;`, 'i'));
+    }
+  });
+});
+

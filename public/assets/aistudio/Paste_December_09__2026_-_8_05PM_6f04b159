@@ -1,0 +1,1126 @@
+# MASTER BUILD PROMPT — SECURITY TESTING PLATFORM (STP)
+
+## 1. ROLE AND RESPONSIBILITY
+
+Act as a senior full-stack software architect, cybersecurity engineer, UI/UX designer, backend developer, database engineer and QA automation engineer.
+
+Your task is to design, develop, test and deliver a complete, functional web application called:
+
+# STP — Security Testing Platform
+
+This is a serious cybersecurity application, not a UI prototype, landing page or demonstration dashboard.
+
+Build a real, usable and maintainable website with a properly functioning frontend, backend, database, authentication system, security scanner integrations, vulnerability management system and reporting engine.
+
+Do not stop after creating the UI.
+
+Do not use mock data as a substitute for real functionality.
+
+Do not display buttons, integrations, scanner statuses or features that do not work.
+
+Your responsibility is to implement the application end to end, verify its functionality, fix errors and continue testing until all implemented features pass their relevant tests.
+
+If a feature cannot be implemented in the current environment, explain the limitation clearly. Never pretend that it is working.
+
+---
+
+# 2. APPLICATION PURPOSE
+
+STP is a centralized security assessment and vulnerability management platform.
+
+Its purpose is to allow developers, security researchers, ethical hackers and application security testers to assess the security of their software projects using multiple security scanners and external security services.
+
+The platform should bring security assessment tools into one organized workspace.
+
+Users should be able to:
+
+1. Create and manage security testing projects.
+2. Upload application source-code archives.
+3. Connect supported source repositories.
+4. Select and execute security scanners.
+5. Connect third-party security platforms through their APIs.
+6. Collect and normalize security findings.
+7. Identify and prioritize vulnerabilities.
+8. Review technical evidence and remediation guidance.
+9. Track vulnerability status and remediation progress.
+10. Compare previous and current assessments.
+11. Generate professional security reports.
+12. Export reports in PDF, JSON and Markdown formats.
+
+The platform should support multiple security assessment categories.
+
+## Main testing categories
+
+- Static Application Security Testing (SAST).
+- Software Composition Analysis (SCA).
+- Secret Detection.
+- Dynamic Application Security Testing (DAST).
+- API Security Testing.
+- Infrastructure as Code Security.
+- Container Security.
+- TLS/SSL Security Assessment.
+- Configuration Security.
+- Dependency Vulnerability Analysis.
+
+Only show a testing category as operational when the required scanner or integration is actually available and verified.
+
+---
+
+# 3. UI/UX DESIGN — EXTREMELY IMPORTANT
+
+The frontend must be exceptionally easy to understand and operate.
+
+A user should be able to understand the dashboard without needing cybersecurity or technical expertise.
+
+Prioritize usability, readability, clarity, visual hierarchy and accessibility over decorative effects.
+
+## Design direction
+
+Create a modern, professional cybersecurity SaaS dashboard.
+
+Use a refined dark interface with:
+
+- Deep navy and charcoal backgrounds.
+- Subtle cyan or teal accent colors.
+- High-contrast readable text.
+- Clear typography.
+- Consistent spacing.
+- Simple icons.
+- Rounded but restrained cards.
+- Clean tables.
+- Subtle borders.
+- Professional charts.
+- Clear status indicators.
+
+Avoid excessive gradients, neon effects, glassmorphism, unnecessary animations and oversized decorative elements.
+
+The interface must look like a real professional security operations product.
+
+## Layout
+
+Use a persistent left sidebar with clear navigation.
+
+The main content should occupy the available screen width.
+
+The top section should contain:
+
+- Current page title.
+- Breadcrumbs where appropriate.
+- Workspace or account information.
+- Notifications.
+- User profile menu.
+
+The sidebar should include:
+
+1. Overview
+2. Projects
+3. Scans / Assessments
+4. Scanner Center
+5. Findings
+6. Integrations
+7. Reports
+8. Activity Logs
+9. Settings
+
+The sidebar must be collapsible and responsive.
+
+On mobile devices, use a proper navigation drawer.
+
+## Readability requirements
+
+- Use readable font sizes.
+- Do not make important text excessively small.
+- Maintain sufficient contrast.
+- Avoid overcrowded cards.
+- Do not put excessive information into one panel.
+- Use meaningful labels instead of technical abbreviations wherever possible.
+- Provide tooltips for unfamiliar security terminology.
+- Use clear empty states when there is no data.
+- Show loading indicators when data is being retrieved.
+- Show meaningful success and error messages.
+- Provide confirmation before destructive actions.
+- Use pagination or virtualization for large tables.
+
+## Dashboard design
+
+The overview dashboard should display:
+
+- Total projects.
+- Total assessments.
+- Total findings.
+- Critical vulnerabilities.
+- High vulnerabilities.
+- Medium vulnerabilities.
+- Low vulnerabilities.
+- Fixed vulnerabilities.
+- Scanner availability.
+- Recent assessments.
+- Recent activities.
+- Vulnerability trends.
+- Project security summaries.
+
+Charts must use actual database information.
+
+Never generate random statistics to make the dashboard look populated.
+
+If there is no data, display a useful onboarding state.
+
+---
+
+# 4. APPLICATION MODULES
+
+Implement every module as a real functional part of the application.
+
+## MODULE 1 — OVERVIEW DASHBOARD
+
+Create a central security dashboard.
+
+Include:
+
+- Project statistics.
+- Assessment statistics.
+- Vulnerability severity distribution.
+- Recent scan activity.
+- Security trend charts.
+- Scanner connection status.
+- Projects requiring attention.
+- Recent critical findings.
+
+Every statistic must come from actual stored records.
+
+Allow users to click a statistic and navigate to the relevant filtered page.
+
+## MODULE 2 — PROJECT MANAGEMENT
+
+Users must be able to:
+
+- Create projects.
+- Edit projects.
+- Delete projects.
+- View project details.
+- Upload source archives.
+- Connect supported repositories.
+- Configure project scope.
+- View assessment history.
+- View project-specific findings.
+- Compare assessments.
+
+Each project should contain:
+
+- Project ID.
+- Project name.
+- Description.
+- Project type.
+- Repository information.
+- Assessment scope.
+- Created date.
+- Last assessment date.
+- Project status.
+- Owner.
+- Associated scans.
+- Associated findings.
+
+Support these project types:
+
+- Source Code.
+- Web Application.
+- API.
+- Infrastructure.
+- Container.
+- TLS/SSL Target.
+
+Selecting a project type must not automatically enable unsupported testing.
+
+## MODULE 3 — SOURCE CODE UPLOAD
+
+Provide a simple drag-and-drop upload interface.
+
+Support ZIP archives containing application source code.
+
+Requirements:
+
+- Show selected filename.
+- Show upload progress.
+- Validate archive format.
+- Show upload success or failure.
+- Display uploaded project details.
+- Allow replacing an uploaded archive.
+- Preserve project history when appropriate.
+- Provide clear explanations when an archive is rejected.
+
+Do not impose arbitrary hardcoded file-size or archive-file-count limits.
+
+However, implement configurable operational safeguards for available memory, disk space, request duration and extraction resources.
+
+Never remove ZIP path-traversal protections.
+
+Protect against:
+
+- Path traversal.
+- Absolute paths.
+- Symbolic links.
+- Duplicate canonical paths.
+- Encrypted archives.
+- Malformed archives.
+- ZIP bombs.
+- Resource exhaustion.
+
+Use safe archive extraction.
+
+Do not execute uploaded files automatically.
+
+Store uploads outside the public web directory.
+
+## MODULE 4 — SCANNER CENTER
+
+Create a dedicated scanner management center.
+
+This is one of the most important modules.
+
+Display available scanners in organized categories.
+
+### Source code scanners
+
+- Semgrep.
+- Bandit.
+- OpenGrep.
+
+### Dependency scanners
+
+- Trivy.
+- OSV-Scanner.
+- Snyk.
+
+### Secret detection
+
+- Gitleaks.
+
+### Web application scanners
+
+- OWASP ZAP.
+- Nuclei.
+
+### API scanners
+
+- Schemathesis.
+
+### Infrastructure and configuration scanners
+
+- Checkov.
+- Trivy.
+
+### TLS scanners
+
+- testssl.sh.
+
+Each scanner must have its own detail page or expandable panel.
+
+Show:
+
+- Scanner name.
+- Description.
+- Category.
+- Integration method.
+- Installation status.
+- Connection status.
+- Version, if available.
+- Last successful execution.
+- Supported project types.
+- Supported output formats.
+- Configuration.
+- Test connection or installation button where applicable.
+- Run scanner button where applicable.
+- Documentation link.
+- Error details.
+
+### Scanner status rules
+
+Use distinct states:
+
+- Available.
+- Installed.
+- Connected.
+- Not installed.
+- Not configured.
+- Authentication failed.
+- Unavailable.
+- Disabled for security reasons.
+- Execution failed.
+
+Never treat these states as interchangeable.
+
+A scanner must not show "Connected" simply because its name is listed.
+
+A scanner must not show "Available" unless the application has verified that it can actually be used.
+
+### Scanner execution
+
+Implement a modular scanner adapter architecture.
+
+Each scanner adapter must define:
+
+- Installation or service detection.
+- Version detection.
+- Input requirements.
+- Configuration validation.
+- Execution.
+- Timeout.
+- Output collection.
+- Output parsing.
+- Error handling.
+- Result normalization.
+
+Use structured process execution.
+
+Never concatenate user input into shell commands.
+
+Use safe argument arrays and shell execution disabled.
+
+Run scanners in isolated workers wherever possible.
+
+Apply:
+
+- Execution time limits.
+- Memory limits.
+- CPU limits.
+- Process limits.
+- Filesystem restrictions.
+- Network restrictions.
+- Target allowlists.
+
+Never run network scanners against arbitrary targets.
+
+Require explicit authorization and scope validation before remote testing.
+
+Do not enable scanners that cannot safely operate in the current deployment environment.
+
+## MODULE 5 — SCAN / ASSESSMENT MANAGEMENT
+
+Users must be able to create assessments.
+
+An assessment should include:
+
+- Project.
+- Selected scanners.
+- Assessment type.
+- Target or source.
+- Authorization confirmation.
+- Configuration.
+- Start time.
+- End time.
+- Execution status.
+- Results summary.
+
+Assessment workflow:
+
+1. Select a project.
+2. Select the testing categories.
+3. Select available scanners.
+4. Configure required settings.
+5. Confirm authorization.
+6. Start the assessment.
+7. Display real progress.
+8. Show scanner execution status.
+9. Collect results.
+10. Normalize findings.
+11. Save the assessment.
+12. Display the results.
+
+Use background job processing for long-running scans.
+
+Do not block the frontend while a scan runs.
+
+Use polling, server-sent events or WebSockets for progress updates.
+
+Support:
+
+- Queued.
+- Running.
+- Completed.
+- Partially completed.
+- Failed.
+- Cancelled.
+
+A scan must not be marked completed merely because a request was accepted.
+
+## MODULE 6 — VULNERABILITY MANAGEMENT
+
+Create a centralized findings management interface.
+
+Each finding should contain:
+
+- Finding ID.
+- Unique fingerprint.
+- Project.
+- Assessment.
+- Scanner.
+- Vulnerability title.
+- Severity.
+- Confidence.
+- Category.
+- Affected file, dependency or endpoint.
+- Description.
+- Technical evidence.
+- Remediation guidance.
+- CVE reference where applicable.
+- CWE reference where applicable.
+- First detected date.
+- Last detected date.
+- Current status.
+
+Severity levels:
+
+- Critical.
+- High.
+- Medium.
+- Low.
+- Informational.
+
+Finding statuses:
+
+- Open.
+- In Review.
+- Confirmed.
+- False Positive.
+- Accepted Risk.
+- Resolved.
+
+Provide:
+
+- Search.
+- Filtering.
+- Sorting.
+- Pagination.
+- Bulk status updates.
+- Finding details.
+- Remediation notes.
+- Assignment to users where supported.
+- Historical status tracking.
+
+Deduplicate matching findings using stable fingerprints.
+
+Do not automatically mark a finding as fixed merely because a scanner did not return it once. Use assessment comparison and scanner completeness information.
+
+## MODULE 7 — THIRD-PARTY API INTEGRATIONS
+
+Create a separate integrations center.
+
+Clearly distinguish cloud API integrations from local command-line scanners.
+
+Initial provider integrations:
+
+### Snyk
+
+Support:
+
+- Secure API-token configuration.
+- Authentication validation.
+- Organization selection or configuration.
+- Project issue retrieval.
+- Finding synchronization.
+- Connection status.
+- Last synchronization time.
+- Error handling.
+- Disconnect.
+
+### SonarQube Cloud
+
+Support:
+
+- Token configuration.
+- Organization configuration.
+- Project-key configuration.
+- Authentication validation.
+- Issue retrieval.
+- Finding synchronization.
+- Connection status.
+- Disconnect.
+
+### GitHub Code Scanning
+
+Support:
+
+- GitHub authentication.
+- Repository owner.
+- Repository name.
+- Required permission validation.
+- Existing code-scanning alert retrieval.
+- Finding synchronization.
+- Connection status.
+- Disconnect.
+
+Use official provider APIs and current supported API versions.
+
+Do not invent API endpoints.
+
+Do not assume that an API token has sufficient permissions.
+
+Explain missing permissions and authentication errors.
+
+Implement pagination and rate-limit handling.
+
+Encrypt API credentials at rest.
+
+Never return stored secrets to the frontend.
+
+Never write tokens into logs.
+
+Never claim that an external scanner executed when STP only imported existing findings.
+
+### Future integrations
+
+Design the architecture so additional services can be added without rewriting the application.
+
+Possible future integrations:
+
+- GitLab security findings.
+- Azure DevOps security.
+- AWS Security Hub.
+- Microsoft Defender.
+- Other supported security providers.
+
+Only implement integrations that can be verified.
+
+## MODULE 8 — REPORTING
+
+Create a professional report generation system.
+
+Users should be able to generate reports for:
+
+- Individual assessments.
+- Individual projects.
+- Multiple assessments.
+- Selected findings.
+- Overall workspace security posture.
+
+A report should include:
+
+1. Report title.
+2. Project details.
+3. Assessment scope.
+4. Assessment dates.
+5. Scanners used.
+6. Executive summary.
+7. Total findings.
+8. Severity breakdown.
+9. Vulnerability details.
+10. Technical evidence.
+11. Affected components.
+12. Remediation recommendations.
+13. Assessment limitations.
+14. Conclusion.
+
+Export formats:
+
+- PDF.
+- JSON.
+- Markdown.
+- CSV for finding data.
+
+Provide a report preview.
+
+Ensure PDF formatting is professional and readable.
+
+Do not include secrets or sensitive raw credentials in exported reports.
+
+## MODULE 9 — SCAN COMPARISON
+
+Allow users to compare two assessments of the same project.
+
+Identify:
+
+- New findings.
+- Fixed findings.
+- Persistent findings.
+- Changed findings.
+- Severity changes.
+
+Display comparison summaries and detailed tables.
+
+Use finding fingerprints and explain when results cannot be matched reliably.
+
+## MODULE 10 — ACTIVITY LOGS
+
+Record important actions:
+
+- User registration.
+- Login and logout.
+- Project creation and deletion.
+- File uploads.
+- Assessment creation.
+- Scanner execution.
+- Integration connection.
+- Finding status changes.
+- Report generation.
+- Credential changes.
+
+Display:
+
+- User.
+- Action.
+- Resource.
+- Timestamp.
+- Result.
+- Relevant metadata.
+
+Do not record passwords, tokens or sensitive source-code contents.
+
+## MODULE 11 — AUTHENTICATION AND WORKSPACES
+
+Support:
+
+- Guest workspace where appropriate.
+- User registration.
+- Login.
+- Logout.
+- Secure password hashing.
+- Session management.
+- Password reset where a secure email provider is configured.
+- User profile.
+- Workspace isolation.
+
+Users must not access another user's projects, uploaded files, credentials, assessments or findings.
+
+Apply server-side authorization checks to every protected endpoint.
+
+Do not rely only on frontend route protection.
+
+---
+
+# 5. TECHNICAL ARCHITECTURE
+
+Build a proper full-stack web application.
+
+Choose a maintainable architecture compatible with Google AI Studio's supported build and deployment environment.
+
+Preferred frontend:
+
+- React.
+- TypeScript.
+- Responsive CSS.
+- Reusable components.
+- Accessible UI components.
+- Charting library for real data visualizations.
+
+Backend:
+
+- A proper server-side API.
+- Type-safe request and response validation.
+- Modular service architecture.
+- Background jobs for scans.
+- Secure file handling.
+- Centralized error handling.
+
+Database:
+
+Use PostgreSQL for a production-oriented deployment when available.
+
+Use an appropriate supported database integration if the deployment environment requires it.
+
+Do not rely on browser localStorage as the primary database.
+
+Do not store API credentials in frontend code.
+
+Use migrations and database constraints.
+
+### Suggested backend modules
+
+- Authentication service.
+- Workspace service.
+- Project service.
+- File upload service.
+- Scanner registry.
+- Scanner execution service.
+- Integration service.
+- Assessment service.
+- Finding normalization service.
+- Vulnerability management service.
+- Report generation service.
+- Activity logging service.
+
+Keep the modules separate and reusable.
+
+### API design
+
+Use versioned REST endpoints.
+
+Example endpoint groups:
+
+- `/api/v1/auth`
+- `/api/v1/users`
+- `/api/v1/workspaces`
+- `/api/v1/projects`
+- `/api/v1/uploads`
+- `/api/v1/scanners`
+- `/api/v1/assessments`
+- `/api/v1/findings`
+- `/api/v1/integrations`
+- `/api/v1/reports`
+- `/api/v1/activity`
+
+Validate all inputs on the backend.
+
+Use consistent error response formats.
+
+Document the APIs.
+
+---
+
+# 6. DATABASE DESIGN
+
+Design a relational database with suitable constraints and indexes.
+
+Include tables for:
+
+- users
+- workspaces
+- workspace_members
+- sessions
+- projects
+- project_files
+- scanner_registry
+- scanner_configurations
+- scanner_connections
+- assessments
+- assessment_scanners
+- assessment_jobs
+- findings
+- finding_events
+- remediation_notes
+- reports
+- activity_logs
+
+Add:
+
+- Foreign keys.
+- Appropriate indexes.
+- Unique constraints.
+- Timestamps.
+- Ownership checks.
+- Data retention policies.
+
+Use migrations.
+
+Do not create unrelated duplicate records every time a scan is repeated.
+
+Keep historical assessment results.
+
+---
+
+# 7. SECURITY REQUIREMENTS
+
+Security is fundamental because STP handles source code, credentials and vulnerability information.
+
+Implement:
+
+- Secure password hashing.
+- Secure session handling.
+- CSRF protection where applicable.
+- Protection against SQL injection.
+- XSS protection.
+- Strict input validation.
+- Secure HTTP headers.
+- Rate limiting.
+- Secure file uploads.
+- ZIP extraction protection.
+- Secret redaction.
+- API credential encryption.
+- Workspace authorization.
+- Audit logging.
+- Safe subprocess execution.
+- Scanner isolation.
+- Resource quotas.
+- Network egress restrictions.
+
+Use HTTPS in deployed environments.
+
+Do not expose development secrets.
+
+Do not commit `.env` files or credentials.
+
+Never allow users to execute arbitrary shell commands.
+
+Never allow a scanner to access arbitrary internal network addresses.
+
+Prevent SSRF and unauthorized target scanning.
+
+For network assessments, require ownership or explicit written authorization, approved targets and enforced scope restrictions.
+
+Keep the system local-only or private until its security controls are suitable for broader deployment.
+
+---
+
+# 8. USER EXPERIENCE AND INTERACTION REQUIREMENTS
+
+Every page must be fully functional.
+
+Do not create decorative controls.
+
+Every button must have an implemented action.
+
+Every form must have:
+
+- Validation.
+- Loading state.
+- Success feedback.
+- Error feedback.
+
+Every table must support the relevant search, filtering and sorting functionality.
+
+Every modal must open, close and save correctly.
+
+Every navigation item must lead to a working page.
+
+Every export button must generate a real file.
+
+Every scanner connection button must perform an actual connection check.
+
+Every scan button must start an actual assessment job.
+
+Use meaningful loading skeletons.
+
+Use useful empty states.
+
+Use confirmation dialogs for destructive actions.
+
+Prevent duplicate submissions.
+
+Ensure the interface works on:
+
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile.
+
+Test common screen sizes.
+
+Maintain consistent design throughout the application.
+
+---
+
+# 9. DEMO DATA AND REAL DATA
+
+Demo mode may be included for testing the interface.
+
+However:
+
+- Clearly label all demo data.
+- Never mix demo findings with real findings.
+- Never report synthetic findings as detected vulnerabilities.
+- Never use random statistics in the production dashboard.
+- Never mark a provider as connected using mock responses.
+- Never mark a scanner as installed without checking its installation.
+- Never report a successful assessment without actual results.
+
+Provide an option to clear demo data.
+
+---
+
+# 10. DEVELOPMENT AND TESTING PROCESS
+
+Do not stop at the first successful frontend render.
+
+Develop the application in complete phases.
+
+## PHASE 1 — PLANNING
+
+- Inspect the available environment.
+- Decide the application architecture.
+- Define the database schema.
+- Define frontend navigation.
+- Define backend modules.
+- Define scanner integration interfaces.
+- Define security boundaries.
+
+## PHASE 2 — FOUNDATION
+
+- Set up the frontend.
+- Set up the backend.
+- Configure the database.
+- Implement authentication.
+- Implement workspaces.
+- Implement project management.
+
+## PHASE 3 — CORE FUNCTIONALITY
+
+- Implement source upload.
+- Implement scanner registry.
+- Implement assessment management.
+- Implement background jobs.
+- Implement result normalization.
+- Implement vulnerability management.
+
+## PHASE 4 — INTEGRATIONS
+
+- Implement scanner adapters.
+- Implement provider API adapters.
+- Implement secure credential storage.
+- Implement connection validation.
+- Implement finding synchronization.
+
+## PHASE 5 — REPORTING
+
+- Implement reports.
+- Implement PDF generation.
+- Implement JSON exports.
+- Implement Markdown exports.
+- Implement CSV exports.
+- Implement scan comparison.
+
+## PHASE 6 — UI POLISH
+
+- Complete all pages.
+- Improve accessibility.
+- Fix responsive layouts.
+- Improve empty states.
+- Improve loading and error handling.
+- Verify every interaction.
+
+## PHASE 7 — SECURITY AUDIT
+
+- Audit authentication.
+- Audit authorization.
+- Audit file uploads.
+- Audit database access.
+- Audit API credentials.
+- Audit scanner execution.
+- Audit network access.
+- Audit report exports.
+- Fix all discovered vulnerabilities within scope.
+
+## PHASE 8 — TESTING
+
+Create automated tests for:
+
+- Authentication.
+- Authorization.
+- Project management.
+- Uploads.
+- Archive validation.
+- Scanner detection.
+- Scanner execution.
+- Output parsing.
+- Integration authentication.
+- API synchronization.
+- Finding normalization.
+- Finding updates.
+- Scan comparison.
+- Report generation.
+- Activity logs.
+
+Also run:
+
+- Frontend build.
+- TypeScript checks.
+- Linting.
+- Backend tests.
+- API tests.
+- Database migration tests.
+- Browser end-to-end tests.
+- Responsive UI tests.
+- Security tests.
+
+Test both successful and unsuccessful scenarios.
+
+## PHASE 9 — FINAL VERIFICATION
+
+Before declaring the project complete:
+
+1. Run the complete test suite.
+2. Fix all reproducible errors.
+3. Verify all API routes.
+4. Verify all database operations.
+5. Verify every navigation page.
+6. Verify every button.
+7. Verify every form.
+8. Verify every scanner status.
+9. Verify every available integration.
+10. Verify all report exports.
+11. Verify file upload and archive safety.
+12. Verify authorization boundaries.
+13. Verify desktop and mobile layouts.
+14. Verify application startup and deployment instructions.
+
+Produce a final verification report listing:
+
+- Implemented features.
+- Tested features.
+- Passing tests.
+- Failed tests.
+- Known limitations.
+- Required external credentials.
+- Deployment requirements.
+
+Do not claim 100% completion if tests are failing or critical features remain incomplete.
+
+---
+
+# 11. IMPORTANT IMPLEMENTATION RULES
+
+These rules must be followed throughout development.
+
+1. Build a real application, not a visual mockup.
+2. Do not replace backend functionality with hardcoded frontend data.
+3. Do not create fake scanner connections.
+4. Do not create fake API responses.
+5. Do not create buttons without working event handlers.
+6. Do not leave important forms non-functional.
+7. Do not use random dashboard statistics.
+8. Do not silently ignore errors.
+9. Do not remove security protections to make a feature appear functional.
+10. Do not expose API credentials.
+11. Do not run arbitrary uploaded code.
+12. Do not enable unsafe network scanners.
+13. Do not claim a scan succeeded if it did not execute.
+14. Do not claim a provider is connected until its credentials have been validated.
+15. Do not stop after creating the first version of the UI.
+16. Fix errors before proceeding to dependent features.
+17. Preserve working code when adding new functionality.
+18. Avoid unnecessary rewrites.
+19. Keep code modular and maintainable.
+20. Clearly explain anything that cannot be implemented in the current environment.
+
+If the environment does not support a particular feature, implement the safest useful alternative and document what additional infrastructure is required.
+
+---
+
+# 12. FINAL PRODUCT EXPECTATION
+
+The final product must be a polished, responsive, fully functional Security Testing Platform website.
+
+A user should be able to:
+
+- Register or enter a guest workspace.
+- Create a project.
+- Upload source code.
+- Select available scanners.
+- Run supported assessments.
+- Monitor actual scan progress.
+- Connect external security providers.
+- Import findings.
+- Review vulnerabilities.
+- Track remediation.
+- Compare assessments.
+- Generate professional reports.
+- Export results.
+- Manage projects and workspace settings.
+
+The application should feel like a real cybersecurity product that developers can use, not a student dashboard with sample data.
+
+## FINAL INSTRUCTION
+
+Start by planning the architecture and presenting the proposed implementation structure.
+
+Then build the actual application.
+
+Do not stop after planning.
+
+Do not stop after frontend development.
+
+Do not stop after the first backend implementation.
+
+Continue through implementation, integration, testing, debugging and final verification.
+
+Prioritize working functionality, security, usability, readability and maintainability.
+
+**The goal is a genuinely operational, tested and secure STP web application, with no fake features and no misleading status indicators.**

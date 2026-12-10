@@ -1,0 +1,223 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { SeverityLevel } from '../../shared/types.ts';
+
+export async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 15000,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs);
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw new Error('Operation cancelled by user.');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+export function formatRateLimitMessage(providerName: string, res: Response): string {
+  const retryAfter = res.headers.get('retry-after');
+  const reset = res.headers.get('x-ratelimit-reset');
+  const remaining = res.headers.get('x-ratelimit-remaining');
+  const details: string[] = [];
+  if (retryAfter) details.push(`retry after ${retryAfter}s`);
+  if (remaining !== null) details.push(`remaining: ${remaining}`);
+  if (reset) details.push(`reset: ${reset}`);
+  return `${providerName} quota / rate limit exceeded (HTTP 429${details.length ? ` · ${details.join(', ')}` : ''}).`;
+}
+
+export function mapSeverity(raw: string | number | undefined | null): SeverityLevel {
+  if (typeof raw === 'number') {
+    if (raw >= 90) return 'Critical';
+    if (raw >= 70) return 'High';
+    if (raw >= 40) return 'Medium';
+    if (raw >= 15) return 'Low';
+    return 'Informational';
+  }
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'critical' || val === 'blocker' || val === 'urgent') return 'Critical';
+  if (val === 'high' || val === 'error' || val === 'major') return 'High';
+  if (val === 'medium' || val === 'moderate' || val === 'warning' || val === 'minor') return 'Medium';
+  if (val === 'low' || val === 'note') return 'Low';
+  if (val === 'info' || val === 'informational') return 'Informational';
+  return 'Medium';
+}
+
+export function extractCve(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const match = /CVE-\d{4}-\d{4,}/i.exec(text);
+  return match ? match[0].toUpperCase() : null;
+}
+
+export function extractCwe(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const match = /CWE-\d{1,5}/i.exec(text);
+  return match ? match[0].toUpperCase() : null;
+}
+
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.venv', 'venv', '__pycache__', '.next']);
+const BINARY_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.zip', '.tar', '.gz',
+  '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.mp3', '.exe', '.dll', '.so', '.dylib', '.bin',
+]);
+
+export interface SourceDocument {
+  filename: string;
+  document: string;
+}
+
+export function collectSourceTextFiles(
+  extractDir: string,
+  maxFiles = 60,
+  maxFileBytes = 512 * 1024
+): SourceDocument[] {
+  const docs: SourceDocument[] = [];
+  if (!fs.existsSync(extractDir)) return docs;
+
+  const stack = [extractDir];
+  while (stack.length > 0 && docs.length < maxFiles) {
+    const dir = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (docs.length >= maxFiles) break;
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) stack.push(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (BINARY_EXTENSIONS.has(ext)) continue;
+
+      try {
+        const stat = fs.statSync(full);
+        if (stat.size === 0 || stat.size > maxFileBytes) continue;
+        const buf = fs.readFileSync(full);
+        if (buf.includes(0)) continue; // skip binary files with null bytes
+        const rel = path.relative(extractDir, full).replace(/\\/g, '/');
+        docs.push({ filename: rel, document: buf.toString('utf8') });
+      } catch {
+        // ignore unreadable file
+      }
+    }
+  }
+  return docs;
+}
+
+export interface ParsedDependency {
+  name: string;
+  version: string;
+  ecosystem: 'npm' | 'PyPI' | 'Go';
+  manifestFile: string;
+}
+
+function cleanSemver(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^[\^~>=<v\s]+/, '').split(/\s+/)[0];
+  if (!cleaned || cleaned === '*' || cleaned === 'latest') return null;
+  if (/^\d+\.\d+(?:\.\d+)?/.test(cleaned)) return cleaned;
+  return null;
+}
+
+export function collectDependencies(extractDir: string): ParsedDependency[] {
+  const deps: ParsedDependency[] = [];
+  const seen = new Set<string>();
+  if (!fs.existsSync(extractDir)) return deps;
+
+  const stack = [extractDir];
+  while (stack.length > 0 && deps.length < 400) {
+    const dir = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) stack.push(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const rel = path.relative(extractDir, full).replace(/\\/g, '/');
+
+      if (entry.name === 'package.json') {
+        try {
+          const pkg = JSON.parse(fs.readFileSync(full, 'utf8')) as {
+            dependencies?: Record<string, string>;
+            devDependencies?: Record<string, string>;
+          };
+          for (const map of [pkg.dependencies, pkg.devDependencies]) {
+            if (!map) continue;
+            for (const [name, rawVer] of Object.entries(map)) {
+              const ver = cleanSemver(String(rawVer));
+              if (!ver) continue;
+              const key = `npm:${name}@${ver}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              deps.push({ name, version: ver, ecosystem: 'npm', manifestFile: rel });
+            }
+          }
+        } catch {
+          // ignore malformed package.json
+        }
+      } else if (entry.name === 'requirements.txt') {
+        try {
+          const lines = fs.readFileSync(full, 'utf8').split('\n');
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#')) continue;
+            const match = /^([A-Za-z0-9_.-]+)\s*==\s*([0-9A-Za-z._-]+)/.exec(trimmed);
+            if (!match) continue;
+            const [, name, ver] = match;
+            const key = `PyPI:${name}@${ver}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            deps.push({ name, version: ver, ecosystem: 'PyPI', manifestFile: rel });
+          }
+        } catch {
+          // ignore
+        }
+      } else if (entry.name === 'go.mod') {
+        try {
+          const lines = fs.readFileSync(full, 'utf8').split('\n');
+          for (const line of lines) {
+            const trimmed = line.trim();
+            const match = /^([a-zA-Z0-9._\-/]+)\s+v([0-9]+\.[0-9]+\.[0-9]+[^\s]*)/.exec(trimmed);
+            if (!match) continue;
+            const [, name, ver] = match;
+            const key = `Go:${name}@${ver}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            deps.push({ name, version: ver, ecosystem: 'Go', manifestFile: rel });
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  return deps;
+}
