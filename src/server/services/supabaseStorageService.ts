@@ -59,6 +59,18 @@ function getBucketName(): string {
   return stripWrappingQuotes(process.env.SUPABASE_STORAGE_BUCKET || 'stp-archives') || 'stp-archives';
 }
 
+/**
+ * Signed TUS uploads require Supabase's dedicated /resumable/sign endpoint.
+ * The regular /resumable endpoint expects an authenticated session token instead.
+ */
+export function getResumableUploadEndpoint(rawSupabaseUrl: string): string {
+  const baseUrl = new URL(normalizeSupabaseUrl(rawSupabaseUrl));
+  const directHost = baseUrl.hostname.endsWith('.supabase.co')
+    ? 'https://' + baseUrl.hostname.replace(/\.supabase\.co$/i, '.storage.supabase.co')
+    : baseUrl.origin;
+  return directHost + '/storage/v1/upload/resumable/sign';
+}
+
 function getSupabaseClient(): SupabaseClient {
   const rawUrl = process.env.SUPABASE_URL?.trim();
   const rawKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -97,13 +109,8 @@ export async function createSignedZipUpload(params: {
     throw new Error('Could not create a secure archive upload URL: ' + (error?.message || 'missing upload token'));
   }
 
-  const baseUrl = new URL(normalizeSupabaseUrl(process.env.SUPABASE_URL || ''));
-  const directHost = baseUrl.hostname.endsWith('.supabase.co')
-    ? 'https://' + baseUrl.hostname.replace(/\.supabase\.co$/i, '.storage.supabase.co')
-    : baseUrl.origin;
-
   return {
-    endpoint: directHost + '/storage/v1/upload/resumable',
+    endpoint: getResumableUploadEndpoint(process.env.SUPABASE_URL || ''),
     token: data.token,
     objectPath,
     bucket,

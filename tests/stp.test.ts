@@ -37,6 +37,7 @@ import {
   setProviderExecutionPhase,
 } from '../src/server/services/providerLifecycleState.ts';
 import { sanitizeArchiveEntryPath, validateAndExtractZip } from '../src/server/services/uploadService.ts';
+import { getResumableUploadEndpoint } from '../src/server/services/supabaseStorageService.ts';
 import { rateLimit } from '../src/server/security/rateLimit.ts';
 
 let server: Server;
@@ -110,6 +111,13 @@ async function uploadZip(route: string, token: string, zipPath: string, filename
 }
 
 describe('STP API-Only Architecture & End-to-End Security Tests', () => {
+  it('uses the signed Supabase TUS endpoint for presigned ZIP uploads', () => {
+    assert.equal(
+      getResumableUploadEndpoint('https://adynnqlcturjfdddfitq.supabase.co'),
+      'https://adynnqlcturjfdddfitq.storage.supabase.co/storage/v1/upload/resumable/sign'
+    );
+  });
+
   let tokenA = '';
   let tokenB = '';
   let projectAId = '';
