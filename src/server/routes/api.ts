@@ -24,7 +24,6 @@ import {
 } from '../services/assessmentService.ts';
 import {
   AuthenticatedRequest,
-  createGuestWorkspace,
   loginUser,
   registerUser,
   requireAuth,
@@ -159,19 +158,6 @@ export function createApiRouter(): express.Router {
         res.json(result);
       } catch (err) {
         sendError(res, 401, 'LOGIN_FAILED', err instanceof Error ? err.message : 'Invalid credentials.');
-      }
-    })
-  );
-
-  router.post(
-    '/auth/guest',
-    authRateLimiter,
-    asyncHandler(async (_req, res) => {
-      try {
-        const result = await createGuestWorkspace();
-        res.status(201).json(result);
-      } catch (err) {
-        sendError(res, 500, 'GUEST_FAILED', err instanceof Error ? err.message : 'Could not create guest workspace.');
       }
     })
   );

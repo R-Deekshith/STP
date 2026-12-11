@@ -260,11 +260,6 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  enterGuest() {
-    return request<{ token: string; user: UserDTO; workspace: WorkspaceDTO }>('/auth/guest', {
-      method: 'POST',
-    });
-  },
   logout() {
     return request<{ success: boolean }>('/auth/logout', { method: 'POST' });
   },

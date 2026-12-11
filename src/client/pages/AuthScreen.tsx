@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Shield, Lock, ArrowRight, UserCheck } from 'lucide-react';
+import { Shield, Lock, UserCheck } from 'lucide-react';
 import { api } from '../api';
 import type { UserDTO, WorkspaceDTO } from '../../shared/types';
 
@@ -35,19 +35,6 @@ export function AuthScreen({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGuest = async () => {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await api.enterGuest();
-      onAuthenticated(res.token, res.user, res.workspace);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start guest workspace.');
     } finally {
       setLoading(false);
     }
@@ -185,20 +172,6 @@ export function AuthScreen({
             </button>
           </form>
 
-          <div className="mt-6 pt-6 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={handleGuest}
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800/70 transition-colors"
-            >
-              <span>Enter Guest Workspace</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <p className="mt-2 text-xs text-slate-500 text-center">
-              Creates a private, isolated 24-hour workspace backed by the STP relational database.
-            </p>
-          </div>
         </div>
       </div>
     </div>

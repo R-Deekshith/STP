@@ -184,7 +184,7 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     }
   });
 
-  it('registers User A, rejects duplicate email, logs in, and supports Guest Workspace', async () => {
+  it('registers users, rejects duplicate email, logs in, and disables guest workspace creation', async () => {
     const reg = await apiJson('/auth/register', {
       method: 'POST',
       body: { email: 'alice@stp.local', name: 'Alice Security', password: 'StrongPassword!123', workspaceName: 'Alice Lab' },
@@ -205,10 +205,16 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     });
     assert.equal(badLogin.status, 401);
 
-    const guest = await apiJson('/auth/guest', { method: 'POST' });
-    assert.equal(guest.status, 201);
-    assert.ok(guest.json.token);
-    tokenB = String(guest.json.token);
+    const secondUser = await apiJson('/auth/register', {
+      method: 'POST',
+      body: { email: 'bob@stp.local', name: 'Bob Analyst', password: 'StrongPassword!123' },
+    });
+    assert.equal(secondUser.status, 201);
+    assert.ok(secondUser.json.token);
+    tokenB = String(secondUser.json.token);
+
+    const guestEndpoint = await apiJson('/auth/guest', { method: 'POST' });
+    assert.equal(guestEndpoint.status, 404);
   });
 
   it('enforces workspace isolation across projects, uploads, findings, and reports', async () => {
