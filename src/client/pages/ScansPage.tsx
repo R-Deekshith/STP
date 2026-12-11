@@ -370,11 +370,18 @@ export function ScansPage({
                   )}
 
                   {a.scanners.some((sc) => sc.errorMessage) && (
-                    <div className="mt-2.5 text-xs text-rose-300">
+                    <div className="mt-2.5 text-xs space-y-1">
                       {a.scanners
                         .filter((sc) => sc.errorMessage)
-                        .map((sc) => `${sc.scannerName}: ${sc.errorMessage}`)
-                        .join(' | ')}
+                        .map((sc) => (
+                          <p
+                            key={sc.scannerId}
+                            className={sc.statusLabel === 'Not Applicable' ? 'text-slate-400' : 'text-rose-300'}
+                          >
+                            {sc.scannerName}: {sc.statusLabel === 'Not Applicable' ? 'Not applicable — ' : ''}
+                            {sc.errorMessage}
+                          </p>
+                        ))}
                     </div>
                   )}
                 </div>
