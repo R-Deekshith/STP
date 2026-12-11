@@ -162,12 +162,12 @@ export const osvAdapter: ProviderAdapter = {
   category: 'Dependency Vulnerability Analysis',
   secondaryCategories: ['Vulnerability Intelligence', 'SCA'],
   description:
-    'External vulnerability intelligence lookup (not a security scanner). Queries Google OSV.dev using exact dependency versions from package.json, npm package-lock.json / npm-shrinkwrap.json, requirements.txt, and go.mod, then enriches CVEs with EPSS & CISA KEV.',
+    'External vulnerability intelligence lookup (not a security scanner). Queries Google OSV.dev using exact dependency versions from Bun bun.lock, npm package-lock.json / npm-shrinkwrap.json, exact-version package.json entries, requirements.txt, and go.mod, then enriches CVEs with EPSS & CISA KEV.',
   integrationMethod: 'Public Intelligence API',
   capabilityMode: 'vuln_intelligence',
   authMethod: 'None (Public Unauthenticated API)',
   requiresToken: false,
-  supportedInputs: ['Uploaded ZIP manifests and lockfiles (exact-version package.json, package-lock.json, npm-shrinkwrap.json, requirements.txt, go.mod)'],
+  supportedInputs: ['Uploaded ZIP manifests and lockfiles (bun.lock, package-lock.json, npm-shrinkwrap.json, exact-version package.json, requirements.txt, go.mod)'],
   pricingQuotaNotes: 'Free public API. No API key required; batch queries up to 1,000 packages.',
   supportedProjectTypes: ['Source Code', 'Web Application', 'API', 'Infrastructure', 'Container'],
   supportedOutputFormats: ['OSV JSON'],
@@ -209,7 +209,7 @@ export const osvAdapter: ProviderAdapter = {
   },
   async execute(ctx) {
     if (!ctx.extractDir || !fs.existsSync(ctx.extractDir)) {
-      throw new Error('Upload a source ZIP containing package.json, requirements.txt, or go.mod to run OSV.dev vulnerability lookups.');
+      throw new Error('Upload a source ZIP containing bun.lock, package-lock.json, npm-shrinkwrap.json, package.json, requirements.txt, or go.mod to run OSV.dev vulnerability lookups.');
     }
 
     const deps = collectDependencies(ctx.extractDir);
@@ -218,7 +218,7 @@ export const osvAdapter: ProviderAdapter = {
         findings: [],
         totalFetched: 0,
         warnings: [],
-        skippedReason: 'No pinned dependencies found in package.json, requirements.txt, or go.mod.',
+        skippedReason: 'No pinned dependencies found in supported manifests or lockfiles (bun.lock, package-lock.json, npm-shrinkwrap.json, exact-version package.json, requirements.txt, or go.mod).',
       };
     }
 
