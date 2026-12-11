@@ -764,7 +764,9 @@ async function runAssessmentJob(params: {
           providerId
         );
 
-        await markProviderLastSuccess(params.workspaceId, providerId);
+        if (!execResult.skippedReason) {
+          await markProviderLastSuccess(params.workspaceId, providerId);
+        }
         succeededCount += 1;
         if (hasWarnings) partialCount += 1;
       }

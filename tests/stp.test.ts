@@ -27,6 +27,7 @@ import {
   probelyAdapter,
 } from '../src/server/providers/activeScanAdapters.ts';
 import { ALL_PROVIDER_ADAPTERS } from '../src/server/providers/registry.ts';
+import { collectDependencies } from '../src/server/providers/httpUtils.ts';
 import { epssAdapter, kevAdapter, osvAdapter } from '../src/server/providers/intelligenceAdapters.ts';
 import { githubAdapter } from '../src/server/providers/retrievalAdapters.ts';
 import { decryptSecret, encryptSecret, redactSensitiveText } from '../src/server/security/crypto.ts';
@@ -112,6 +113,33 @@ async function uploadZip(route: string, token: string, zipPath: string, filename
 }
 
 describe('STP API-Only Architecture & End-to-End Security Tests', () => {
+  it('uses exact npm versions from package lockfiles instead of guessing from semver ranges', () => {
+    const lockDir = path.join(tempDir, 'npm-lock-project');
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(lockDir, 'package.json'),
+      JSON.stringify({ dependencies: { react: '^18.2.0', lodash: '4.17.21', oldRange: '1.2' } })
+    );
+    fs.writeFileSync(
+      path.join(lockDir, 'package-lock.json'),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'portfolio' },
+          'node_modules/react': { version: '18.3.1' },
+          'node_modules/@scope/widget': { version: '2.4.0' },
+        },
+      })
+    );
+
+    const dependencies = collectDependencies(lockDir);
+    assert.ok(dependencies.some((dep) => dep.name === 'react' && dep.version === '18.3.1'));
+    assert.ok(dependencies.some((dep) => dep.name === '@scope/widget' && dep.version === '2.4.0'));
+    assert.ok(dependencies.some((dep) => dep.name === 'lodash' && dep.version === '4.17.21'));
+    assert.ok(!dependencies.some((dep) => dep.name === 'react' && dep.version === '18.2.0'));
+    assert.ok(!dependencies.some((dep) => dep.name === 'oldRange'));
+  });
+
   it('uses the signed Supabase TUS endpoint for presigned ZIP uploads', () => {
     assert.equal(
       getResumableUploadEndpoint('https://adynnqlcturjfdddfitq.supabase.co'),

@@ -370,11 +370,20 @@ export function ScansPage({
                   )}
 
                   {a.scanners.some((sc) => sc.errorMessage) && (
-                    <div className="mt-2.5 text-xs text-rose-300">
+                    <div className="mt-2.5 space-y-1 text-xs">
                       {a.scanners
                         .filter((sc) => sc.errorMessage)
-                        .map((sc) => `${sc.scannerName}: ${sc.errorMessage}`)
-                        .join(' | ')}
+                        .map((sc) => {
+                          const skipped = sc.statusLabel === 'Skipped';
+                          const message = skipped
+                            ? sc.errorMessage!.replace(/^Skipped:\s*/, '')
+                            : sc.errorMessage;
+                          return (
+                            <p key={sc.scannerId} className={skipped ? 'text-slate-400' : 'text-rose-300'}>
+                              {sc.scannerName}: {skipped ? 'Skipped — ' : ''}{message}
+                            </p>
+                          );
+                        })}
                     </div>
                   )}
                 </div>
