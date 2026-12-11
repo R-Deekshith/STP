@@ -20,7 +20,7 @@ function isPrivateOrBlockedIPv4(ip: string): boolean {
 
 function parseIpv6Hextets(ip: string): number[] | null {
   let address = ip.toLowerCase().split('%')[0];
-  const dottedTail = address.match(/(\\d{1,3}(?:\\.\\d{1,3}){3})$/);
+  const dottedTail = address.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (dottedTail) {
     const octets = dottedTail[1].split('.').map((part) => Number.parseInt(part, 10));
     if (octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
