@@ -156,7 +156,8 @@ export async function listAssessments(workspaceId: string, projectId?: string): 
       status: s.status,
       statusLabel: resolveAssessmentScannerStatusLabel(
         s.status,
-        getAssessmentScannerPhase(r.id, s.scanner_id)
+        getAssessmentScannerPhase(r.id, s.scanner_id),
+        s.error_message
       ),
       remoteScanId: s.remote_scan_id ?? null,
       startedAt: s.started_at,
@@ -326,7 +327,11 @@ async function syncRunningRemoteScans(workspaceId: string, assessmentId: string)
         scnStatus,
         scnEnd,
         savedCount,
-        hasWarnings ? redactSensitiveText(execResult.warnings.join(' | ').slice(0, 500)) : null,
+        execResult.skippedReason
+          ? redactSensitiveText(`Skipped: ${execResult.skippedReason}`.slice(0, 500))
+          : hasWarnings
+          ? redactSensitiveText(execResult.warnings.join(' | ').slice(0, 500))
+          : null,
         assessmentId,
         sc.scanner_id
       );
@@ -738,7 +743,9 @@ async function runAssessmentJob(params: {
         const scnEnd = new Date().toISOString();
         const hasWarnings = execResult.warnings.length > 0;
         const scnStatus: AssessmentStatus = hasWarnings ? 'partially_completed' : 'completed';
-        const warningText = hasWarnings
+        const warningText = execResult.skippedReason
+          ? redactSensitiveText(`Skipped: ${execResult.skippedReason}`.slice(0, 500))
+          : hasWarnings
           ? redactSensitiveText(execResult.warnings.join(' | ').slice(0, 500))
           : null;
         setProviderExecutionPhase(params.workspaceId, params.assessmentId, providerId, null);

@@ -62,6 +62,7 @@ export interface ProviderExecutionResult {
   remoteScanId?: string;
   deferredRemotePoll?: boolean;
   warnings: string[];
+  skippedReason?: string;
 }
 
 export interface ProviderAdapter {

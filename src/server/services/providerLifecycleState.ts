@@ -60,8 +60,10 @@ export function resolveConnectionStatusLabel(
 
 export function resolveAssessmentScannerStatusLabel(
   status: AssessmentStatus,
-  activePhase?: ActivePhase | null
+  activePhase?: ActivePhase | null,
+  message?: string | null
 ): ProviderLifecycleStatus {
+  if (message?.startsWith('Skipped:')) return 'Skipped';
   if (status === 'queued') return 'Scan Submitted';
   if (status === 'running') return activePhase ?? 'Running';
   if (status === 'completed') return 'Completed';

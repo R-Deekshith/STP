@@ -217,7 +217,8 @@ export const osvAdapter: ProviderAdapter = {
       return {
         findings: [],
         totalFetched: 0,
-        warnings: ['No pinned dependencies found in package.json, requirements.txt, or go.mod.'],
+        warnings: [],
+        skippedReason: 'No pinned dependencies found in package.json, requirements.txt, or go.mod.',
       };
     }
 
@@ -367,11 +368,19 @@ export const epssAdapter: ProviderAdapter = {
       : typeof ctx.assessmentConfig.cve === 'string'
       ? [ctx.assessmentConfig.cve]
       : [];
-    if (rawCves.length === 0) {
-      throw new Error('Provide one or more CVE IDs in assessment configuration (e.g. {"cves":["CVE-2021-44228"]}) to run a standalone EPSS lookup, or run OSV.dev / provider sync for automatic CVE enrichment.');
+    const validCves = Array.from(
+      new Set(rawCves.map((cve) => cve.trim().toUpperCase()).filter((cve) => /^CVE-\d{4}-\d{4,}$/.test(cve)))
+    );
+    if (validCves.length === 0) {
+      return {
+        findings: [],
+        totalFetched: 0,
+        warnings: [],
+        skippedReason: 'No CVE identifiers were supplied or discovered in existing project findings. EPSS requires CVE IDs.',
+      };
     }
 
-    const scores = await lookupEpssScores(rawCves, ctx.signal);
+    const scores = await lookupEpssScores(validCves, ctx.signal);
     const findings: RawProviderFinding[] = [];
     for (const [cve, rec] of scores.entries()) {
       const pct = (rec.epss * 100).toFixed(2);
@@ -441,13 +450,21 @@ export const kevAdapter: ProviderAdapter = {
       : typeof ctx.assessmentConfig.cve === 'string'
       ? [ctx.assessmentConfig.cve]
       : [];
-    if (rawCves.length === 0) {
-      throw new Error('Provide one or more CVE IDs in assessment configuration (e.g. {"cves":["CVE-2021-44228"]}) to check against the CISA KEV catalog.');
+    const validCves = Array.from(
+      new Set(rawCves.map((cve) => cve.trim().toUpperCase()).filter((cve) => /^CVE-\d{4}-\d{4,}$/.test(cve)))
+    );
+    if (validCves.length === 0) {
+      return {
+        findings: [],
+        totalFetched: 0,
+        warnings: [],
+        skippedReason: 'No CVE identifiers were supplied or discovered in existing project findings. CISA KEV requires CVE IDs.',
+      };
     }
 
     const cat = await getCisaKevCatalog(false, ctx.signal);
     const findings: RawProviderFinding[] = [];
-    for (const rawCve of rawCves) {
+    for (const rawCve of validCves) {
       const key = rawCve.trim().toUpperCase();
       const hit = cat.map.get(key);
       if (!hit) continue;
