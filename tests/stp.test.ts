@@ -24,6 +24,7 @@ import {
   gitguardianAdapter,
   normalizeAquilaxFinding,
   normalizeProbelyFinding,
+  resolveSafeHttpsBase,
   probelyAdapter,
 } from '../src/server/providers/activeScanAdapters.ts';
 import { ALL_PROVIDER_ADAPTERS } from '../src/server/providers/registry.ts';
@@ -779,6 +780,32 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
 
     const clearRes = await apiJson('/workspaces/demo/clear', { method: 'DELETE', token: tokenB });
     assert.equal(clearRes.status, 404);
+  });
+
+  it('blocks custom provider API hosts and DNS-rebinding destinations', () => {
+    assert.equal(resolveSafeHttpsBase(undefined, 'https://aquilax.ai'), 'https://aquilax.ai');
+    assert.equal(resolveSafeHttpsBase('https://aquilax.ai/', 'https://aquilax.ai'), 'https://aquilax.ai');
+    assert.equal(resolveSafeHttpsBase(undefined, 'https://app.aikido.dev'), 'https://app.aikido.dev');
+    assert.throws(
+      () => resolveSafeHttpsBase('https://127.0.0.1', 'https://aquilax.ai'),
+      /official provider endpoint/i
+    );
+    assert.throws(
+      () => resolveSafeHttpsBase('https://aquilax.ai.attacker.example', 'https://aquilax.ai'),
+      /official provider endpoint/i
+    );
+    assert.throws(
+      () => resolveSafeHttpsBase('https://aquilax.ai@attacker.example', 'https://aquilax.ai'),
+      /official provider endpoint/i
+    );
+    assert.throws(
+      () => resolveSafeHttpsBase('https://aquilax.ai:8443', 'https://aquilax.ai'),
+      /official provider endpoint/i
+    );
+    assert.throws(
+      () => resolveSafeHttpsBase('http://aquilax.ai', 'https://aquilax.ai'),
+      /HTTPS/i
+    );
   });
 
   it('enforces SSRF protection, credential encryption, and activity logging', async () => {
