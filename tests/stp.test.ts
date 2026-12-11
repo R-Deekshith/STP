@@ -1282,6 +1282,18 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     assert.equal(parsedSpecial.host, 'aws-0-ap-south-1.pooler.supabase.com');
     assert.equal(parsedSpecial.port, 6543);
     assert.equal(parsedSpecial.database, 'postgres');
+    const serverlessPool = buildPgPoolConfig(
+      'postgresql://postgres.projref123:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=require',
+      { serverless: true }
+    );
+    assert.equal(serverlessPool.max, 1);
+    assert.equal(serverlessPool.idleTimeoutMillis, 5_000);
+    assert.equal(serverlessPool.connectionTimeoutMillis, 5_000);
+    const longLivedPool = buildPgPoolConfig(
+      'postgresql://postgres:secret@db.projref123.supabase.co:5432/postgres',
+      { serverless: false }
+    );
+    assert.equal(longLivedPool.max, 10);
 
     assert.throws(
       () => buildPgPoolConfig('postgresql://postgres:[YOUR-PASSWORD]@db.projref123.supabase.co:5432/postgres'),
