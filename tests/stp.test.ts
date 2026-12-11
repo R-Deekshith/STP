@@ -32,7 +32,7 @@ import { collectDependencies } from '../src/server/providers/httpUtils.ts';
 import { epssAdapter, kevAdapter, osvAdapter } from '../src/server/providers/intelligenceAdapters.ts';
 import { githubAdapter } from '../src/server/providers/retrievalAdapters.ts';
 import { decryptSecret, encryptSecret, redactSensitiveText } from '../src/server/security/crypto.ts';
-import { validateSafeRemoteTarget } from '../src/server/security/ssrf.ts';
+import { isBlockedIp, validateSafeRemoteTarget } from '../src/server/security/ssrf.ts';
 import {
   clearWorkspaceAssessmentPhases,
   resolveAssessmentScannerStatusLabel,
@@ -806,6 +806,16 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
       () => resolveSafeHttpsBase('http://aquilax.ai', 'https://aquilax.ai'),
       /HTTPS/i
     );
+  });
+
+  it('blocks IPv4-mapped, IPv4-compatible, transition, and reserved IPv6 SSRF ranges', () => {
+    assert.equal(isBlockedIp('::ffff:7f00:1'), true);
+    assert.equal(isBlockedIp('::ffff:127.0.0.1'), true);
+    assert.equal(isBlockedIp('::7f00:1'), true);
+    assert.equal(isBlockedIp('2002:7f00:1::1'), true);
+    assert.equal(isBlockedIp('2001:db8::1'), true);
+    assert.equal(isBlockedIp('::ffff:8.8.8.8'), false);
+    assert.equal(isBlockedIp('2001:4860:4860::8888'), false);
   });
 
   it('enforces SSRF protection, credential encryption, and activity logging', async () => {
