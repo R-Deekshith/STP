@@ -3,21 +3,76 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { isLocalFallbackAllowed, isSupabaseStorageConfigured } from '../db/database.ts';
 
 let supabaseClient: SupabaseClient | null = null;
+let cachedClientConfigKey: string | null = null;
+
+function stripWrappingQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('`') && trimmed.endsWith('`'))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+export function normalizeSupabaseUrl(rawUrl: string): string {
+  const cleaned = stripWrappingQuotes(rawUrl);
+  if (!cleaned) {
+    throw new Error('SUPABASE_URL is empty.');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error('SUPABASE_URL must be a valid https://<project-ref>.supabase.co URL.');
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(
+      'SUPABASE_URL must be an HTTP/HTTPS Project URL (e.g., https://<project-ref>.supabase.co), not a PostgreSQL connection string.'
+    );
+  }
+
+  if (
+    (parsed.hostname === 'supabase.com' || parsed.hostname === 'app.supabase.com') &&
+    parsed.pathname.startsWith('/dashboard')
+  ) {
+    throw new Error(
+      'SUPABASE_URL points to the Supabase Dashboard webpage instead of your Project API URL (https://<project-ref>.supabase.co).'
+    );
+  }
+
+  // Strip common copied service path suffixes (such as /rest/v1 or /storage/v1/s3) while preserving origin
+  const strippedPath = parsed.pathname
+    .replace(/\/(?:rest|storage|auth|functions|realtime|graphql)\/v1(?:\/.*)?$/i, '')
+    .replace(/\/+$/, '');
+
+  return `${parsed.origin}${strippedPath}`;
+}
 
 function getBucketName(): string {
-  return process.env.SUPABASE_STORAGE_BUCKET?.trim() || 'stp-archives';
+  return stripWrappingQuotes(process.env.SUPABASE_STORAGE_BUCKET || 'stp-archives') || 'stp-archives';
 }
 
 function getSupabaseClient(): SupabaseClient {
-  if (supabaseClient) return supabaseClient;
-  const url = process.env.SUPABASE_URL?.trim();
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  if (!url || !key) {
+  const rawUrl = process.env.SUPABASE_URL?.trim();
+  const rawKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!rawUrl || !rawKey) {
     throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are not configured.');
+  }
+  const url = normalizeSupabaseUrl(rawUrl);
+  const key = stripWrappingQuotes(rawKey);
+  const configKey = `${url}\0${key}`;
+  if (supabaseClient && cachedClientConfigKey === configKey) {
+    return supabaseClient;
   }
   supabaseClient = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  cachedClientConfigKey = configKey;
   return supabaseClient;
 }
 
