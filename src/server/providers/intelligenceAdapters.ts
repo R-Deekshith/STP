@@ -369,7 +369,7 @@ export const epssAdapter: ProviderAdapter = {
       ? [ctx.assessmentConfig.cve]
       : [];
     const validCves = Array.from(
-      new Set(rawCves.map((cve) => cve.trim().toUpperCase()).filter((cve) => /^CVE-\\d{4}-\\d{4,}$/.test(cve)))
+      new Set(rawCves.map((cve) => cve.trim().toUpperCase()).filter((cve) => /^CVE-\d{4}-\d{4,}$/.test(cve)))
     );
     if (validCves.length === 0) {
       return {
@@ -451,7 +451,7 @@ export const kevAdapter: ProviderAdapter = {
       ? [ctx.assessmentConfig.cve]
       : [];
     const validCves = Array.from(
-      new Set(rawCves.map((cve) => cve.trim().toUpperCase()).filter((cve) => /^CVE-\\d{4}-\\d{4,}$/.test(cve)))
+      new Set(rawCves.map((cve) => cve.trim().toUpperCase()).filter((cve) => /^CVE-\d{4}-\d{4,}$/.test(cve)))
     );
     if (validCves.length === 0) {
       return {
