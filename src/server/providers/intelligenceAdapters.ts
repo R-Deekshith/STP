@@ -217,7 +217,8 @@ export const osvAdapter: ProviderAdapter = {
       return {
         findings: [],
         totalFetched: 0,
-        warnings: ['No pinned dependencies found in package.json, requirements.txt, or go.mod.'],
+        warnings: [],
+        skippedReason: 'No exact dependency versions were found. Include a supported manifest with exact versions or an npm package-lock.json to enable OSV.dev checks.',
       };
     }
 
@@ -368,7 +369,12 @@ export const epssAdapter: ProviderAdapter = {
       ? [ctx.assessmentConfig.cve]
       : [];
     if (rawCves.length === 0) {
-      throw new Error('Provide one or more CVE IDs in assessment configuration (e.g. {"cves":["CVE-2021-44228"]}) to run a standalone EPSS lookup, or run OSV.dev / provider sync for automatic CVE enrichment.');
+      return {
+        findings: [],
+        totalFetched: 0,
+        warnings: [],
+        skippedReason: 'No CVE identifiers were available from this assessment or existing project findings; EPSS lookup was not applicable.',
+      };
     }
 
     const scores = await lookupEpssScores(rawCves, ctx.signal);
@@ -442,7 +448,12 @@ export const kevAdapter: ProviderAdapter = {
       ? [ctx.assessmentConfig.cve]
       : [];
     if (rawCves.length === 0) {
-      throw new Error('Provide one or more CVE IDs in assessment configuration (e.g. {"cves":["CVE-2021-44228"]}) to check against the CISA KEV catalog.');
+      return {
+        findings: [],
+        totalFetched: 0,
+        warnings: [],
+        skippedReason: 'No CVE identifiers were available from this assessment or existing project findings; CISA KEV lookup was not applicable.',
+      };
     }
 
     const cat = await getCisaKevCatalog(false, ctx.signal);

@@ -28,6 +28,8 @@ import {
 } from '../src/server/providers/activeScanAdapters.ts';
 import { ALL_PROVIDER_ADAPTERS } from '../src/server/providers/registry.ts';
 import { githubAdapter } from '../src/server/providers/retrievalAdapters.ts';
+import { epssAdapter, kevAdapter, osvAdapter } from '../src/server/providers/intelligenceAdapters.ts';
+import { collectDependencies } from '../src/server/providers/httpUtils.ts';
 import { decryptSecret, encryptSecret, redactSensitiveText } from '../src/server/security/crypto.ts';
 import { validateSafeRemoteTarget } from '../src/server/security/ssrf.ts';
 import {
@@ -111,6 +113,38 @@ async function uploadZip(route: string, token: string, zipPath: string, filename
 }
 
 describe('STP API-Only Architecture & End-to-End Security Tests', () => {
+  it('treats missing vulnerability-intelligence inputs as not applicable instead of provider failures', async () => {
+    const emptyDir = path.join(tempDir, 'empty-intelligence-project');
+    fs.mkdirSync(emptyDir, { recursive: true });
+    const epss = await epssAdapter.execute({ assessmentConfig: {} } as Parameters<typeof epssAdapter.execute>[0]);
+    const kev = await kevAdapter.execute({ assessmentConfig: {} } as Parameters<typeof kevAdapter.execute>[0]);
+    const osv = await osvAdapter.execute({ extractDir: emptyDir } as Parameters<typeof osvAdapter.execute>[0]);
+    assert.match(epss.skippedReason || '', /No CVE identifiers/);
+    assert.match(kev.skippedReason || '', /No CVE identifiers/);
+    assert.match(osv.skippedReason || '', /No exact dependency versions/);
+    assert.deepEqual(epss.warnings, []);
+    assert.deepEqual(kev.warnings, []);
+    assert.deepEqual(osv.warnings, []);
+  });
+
+  it('extracts exact npm dependency versions from package-lock.json instead of guessing from semver ranges', () => {
+    const lockDir = path.join(tempDir, 'npm-lock-project');
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.writeFileSync(path.join(lockDir, 'package.json'), JSON.stringify({ dependencies: { react: '^18.2.0' } }));
+    fs.writeFileSync(path.join(lockDir, 'package-lock.json'), JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'portfolio' },
+        'node_modules/react': { version: '18.3.1' },
+        'node_modules/@scope/widget': { version: '2.4.0' },
+      },
+    }));
+    const dependencies = collectDependencies(lockDir);
+    assert.ok(dependencies.some((dep) => dep.name === 'react' && dep.version === '18.3.1'));
+    assert.ok(dependencies.some((dep) => dep.name === '@scope/widget' && dep.version === '2.4.0'));
+    assert.ok(!dependencies.some((dep) => dep.version === '18.2.0'));
+  });
+
   it('uses the signed Supabase TUS endpoint for presigned ZIP uploads', () => {
     assert.equal(
       getResumableUploadEndpoint('https://adynnqlcturjfdddfitq.supabase.co'),
@@ -748,6 +782,7 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     setProviderExecutionPhase('ws1', 'a1', 'probely', 'Running');
     assert.equal(resolveAssessmentScannerStatusLabel('running', 'Running'), 'Running');
     assert.equal(resolveAssessmentScannerStatusLabel('completed', null), 'Completed');
+    assert.equal(resolveAssessmentScannerStatusLabel('completed', null, true), 'Not Applicable');
     assert.equal(resolveAssessmentScannerStatusLabel('partially_completed', null), 'Completed with Errors');
     assert.equal(resolveAssessmentScannerStatusLabel('failed', null), 'Failed');
     clearWorkspaceAssessmentPhases('ws1', 'a1');

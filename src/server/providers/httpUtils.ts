@@ -132,10 +132,9 @@ export interface ParsedDependency {
 }
 
 function cleanSemver(raw: string): string | null {
-  const cleaned = raw.trim().replace(/^[\^~>=<v\s]+/, '').split(/\s+/)[0];
-  if (!cleaned || cleaned === '*' || cleaned === 'latest') return null;
-  if (/^\d+\.\d+(?:\.\d+)?/.test(cleaned)) return cleaned;
-  return null;
+  const cleaned = raw.trim();
+  // Ranges such as ^1.2.3 and ~1.2.3 are not resolved versions. Use lockfiles for those.
+  return /^\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?$/.test(cleaned) ? cleaned : null;
 }
 
 export function collectDependencies(extractDir: string): ParsedDependency[] {
@@ -182,6 +181,44 @@ export function collectDependencies(extractDir: string): ParsedDependency[] {
           }
         } catch {
           // ignore malformed package.json
+        }
+      } else if (entry.name === 'package-lock.json' || entry.name === 'npm-shrinkwrap.json') {
+        try {
+          const lock = JSON.parse(fs.readFileSync(full, 'utf8')) as {
+            packages?: Record<string, { name?: string; version?: string }>;
+            dependencies?: Record<string, { version?: string; dependencies?: Record<string, unknown> }>;
+          };
+          const addLockedPackage = (name: string, version: string | undefined) => {
+            const ver = version ? cleanSemver(version) : null;
+            if (!ver || !name) return;
+            const key = `npm:${name}@${ver}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            deps.push({ name, version: ver, ecosystem: 'npm', manifestFile: rel });
+          };
+
+          // npm lockfile v2/v3: resolved package records are keyed by node_modules paths.
+          for (const [packagePath, info] of Object.entries(lock.packages || {})) {
+            const marker = packagePath.lastIndexOf('node_modules/');
+            if (marker < 0) continue;
+            const packageName = info.name || packagePath.slice(marker + 'node_modules/'.length);
+            addLockedPackage(packageName, info.version);
+          }
+
+          // npm lockfile v1 fallback: dependencies are nested recursively.
+          const visitLegacyDependencies = (items: Record<string, { version?: string; dependencies?: Record<string, unknown> }>) => {
+            for (const [name, info] of Object.entries(items || {})) {
+              addLockedPackage(name, info.version);
+              if (info.dependencies && typeof info.dependencies === 'object') {
+                visitLegacyDependencies(info.dependencies as Record<string, { version?: string; dependencies?: Record<string, unknown> }>);
+              }
+            }
+          };
+          if (!lock.packages || Object.keys(lock.packages).length === 0) {
+            visitLegacyDependencies(lock.dependencies || {});
+          }
+        } catch {
+          // Ignore malformed lockfiles; other manifests may still provide usable versions.
         }
       } else if (entry.name === 'requirements.txt') {
         try {

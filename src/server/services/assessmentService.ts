@@ -156,13 +156,14 @@ export async function listAssessments(workspaceId: string, projectId?: string): 
       status: s.status,
       statusLabel: resolveAssessmentScannerStatusLabel(
         s.status,
-        getAssessmentScannerPhase(r.id, s.scanner_id)
+        getAssessmentScannerPhase(r.id, s.scanner_id),
+        Boolean(s.error_message?.startsWith('NOT_APPLICABLE:'))
       ),
       remoteScanId: s.remote_scan_id ?? null,
       startedAt: s.started_at,
       completedAt: s.completed_at,
       findingsCount: Number(s.findings_count),
-      errorMessage: s.error_message,
+      errorMessage: s.error_message?.replace(/^NOT_APPLICABLE:\s*/, '') ?? null,
     }));
 
     items.push({
@@ -736,9 +737,12 @@ async function runAssessmentJob(params: {
         });
 
         const scnEnd = new Date().toISOString();
-        const hasWarnings = execResult.warnings.length > 0;
+        const notApplicableReason = execResult.skippedReason?.trim();
+        const hasWarnings = !notApplicableReason && execResult.warnings.length > 0;
         const scnStatus: AssessmentStatus = hasWarnings ? 'partially_completed' : 'completed';
-        const warningText = hasWarnings
+        const warningText = notApplicableReason
+          ? `NOT_APPLICABLE: ${redactSensitiveText(notApplicableReason).slice(0, 450)}`
+          : hasWarnings
           ? redactSensitiveText(execResult.warnings.join(' | ').slice(0, 500))
           : null;
         setProviderExecutionPhase(params.workspaceId, params.assessmentId, providerId, null);
@@ -757,7 +761,9 @@ async function runAssessmentJob(params: {
           providerId
         );
 
-        await markProviderLastSuccess(params.workspaceId, providerId);
+        if (!notApplicableReason) {
+          await markProviderLastSuccess(params.workspaceId, providerId);
+        }
         succeededCount += 1;
         if (hasWarnings) partialCount += 1;
       }
