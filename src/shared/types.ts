@@ -37,7 +37,8 @@ export type ProviderLifecycleStatus =
   | 'Running'
   | 'Completed'
   | 'Completed with Errors'
-  | 'Failed';
+  | 'Failed'
+  | 'Skipped';
 
 export type IntegrationMethod = 'Cloud Scan API' | 'Findings Sync API' | 'Public Intelligence API';
 
