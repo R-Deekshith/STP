@@ -141,6 +141,57 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     assert.ok(!dependencies.some((dep) => dep.name === 'oldRange'));
   });
 
+  it('reads exact npm dependency versions from Bun lockfile v2, including JSONC trailing commas', () => {
+    const bunDir = path.join(tempDir, 'bun-lock-v2');
+    fs.mkdirSync(bunDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(bunDir, 'package.json'),
+      JSON.stringify({ dependencies: { react: '^19.0.0', express: '^4.21.0' } })
+    );
+    fs.writeFileSync(
+      path.join(bunDir, 'bun.lock'),
+      [
+        '{',
+        '  // Bun v2 lockfile fixture',
+        '  "lockfileVersion": 2,',
+        '  "workspaces": { "": { "dependencies": { "react": "^19.0.0" }, }, },',
+        '  "packages": {',
+        '    "react": ["react@19.0.1", "", {}, "sha512-example"],',
+        '    "express": ["express@4.21.2", "", {}, "sha512-example"],',
+        '    "@scope/widget": ["@scope/widget@2.4.0", "", {}, "sha512-example"],',
+        '    "invalid-range": ["invalid-range@^1.2.3", "", {}, "sha512-example"],',
+        '  },',
+        '}',
+      ].join('\n')
+    );
+
+    const dependencies = collectDependencies(bunDir);
+    assert.ok(dependencies.some((dep) => dep.name === 'react' && dep.version === '19.0.1' && dep.manifestFile === 'bun.lock'));
+    assert.ok(dependencies.some((dep) => dep.name === 'express' && dep.version === '4.21.2'));
+    assert.ok(dependencies.some((dep) => dep.name === '@scope/widget' && dep.version === '2.4.0'));
+    assert.ok(!dependencies.some((dep) => dep.name === 'react' && dep.version === '19.0.0'));
+    assert.ok(!dependencies.some((dep) => dep.name === 'invalid-range'));
+  });
+
+  it('reads Bun lockfile v1 package tuple arrays', () => {
+    const bunDir = path.join(tempDir, 'bun-lock-v1');
+    fs.mkdirSync(bunDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(bunDir, 'bun.lock'),
+      JSON.stringify({
+        lockfileVersion: 1,
+        packages: [
+          ['lodash@4.17.21', '', {}, 'sha512-example'],
+          ['@scope/tool@1.2.3', '', {}, 'sha512-example'],
+        ],
+      })
+    );
+
+    const dependencies = collectDependencies(bunDir);
+    assert.ok(dependencies.some((dep) => dep.name === 'lodash' && dep.version === '4.17.21'));
+    assert.ok(dependencies.some((dep) => dep.name === '@scope/tool' && dep.version === '1.2.3'));
+  });
+
   it('reads npm lockfile v1 nested dependencies and v2 scoped package records', () => {
     const v1Dir = path.join(tempDir, 'npm-lock-v1');
     fs.mkdirSync(v1Dir, { recursive: true });
