@@ -1,7 +1,5 @@
 import fs from 'node:fs';
-import net from 'node:net';
 import { redactSensitiveText } from '../security/crypto.ts';
-import { isBlockedIp } from '../security/ssrf.ts';
 import {
   collectSourceTextFiles,
   extractCve,
@@ -25,29 +23,34 @@ async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function resolveSafeHttpsBase(rawBase: string | undefined, defaultBase: string): string {
-  const candidate = (rawBase || defaultBase).trim().replace(/\/+$/, '');
+export function resolveSafeHttpsBase(rawBase: string | undefined, defaultBase: string): string {
+  const candidate = (rawBase || defaultBase).trim().replace(/\\/+$/, '');
   let parsed: URL;
+  let official: URL;
   try {
     parsed = new URL(candidate);
+    official = new URL(defaultBase);
   } catch {
     throw new Error('Invalid provider base URL.');
   }
   if (parsed.protocol !== 'https:') {
     throw new Error('Provider API base URL must use HTTPS.');
   }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  // Provider API base URLs are outbound server-side destinations. Accept only
+  // the provider's fixed official hostname; blocking private IP literals alone
+  // is insufficient because attacker-controlled DNS can resolve to private IPs.
   if (
-    !host ||
-    !host.includes('.') ||
-    host === 'localhost' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    (net.isIP(host) && isBlockedIp(host))
+    parsed.hostname.toLowerCase() !== official.hostname.toLowerCase() ||
+    parsed.username ||
+    parsed.password ||
+    (parsed.port && parsed.port !== '443') ||
+    (parsed.pathname !== '/' && parsed.pathname !== '') ||
+    parsed.search ||
+    parsed.hash
   ) {
-    throw new Error('Private or internal provider hostnames are blocked by SSRF policy.');
+    throw new Error('Custom provider API hosts are blocked; use the official provider endpoint.');
   }
-  return parsed.origin;
+  return official.origin;
 }
 
 export interface AquilaxRawFindingInput {
