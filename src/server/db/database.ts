@@ -121,7 +121,10 @@ function normalizeSqlParams(params: unknown[]): Array<string | number | Uint8Arr
   });
 }
 
-export function buildPgPoolConfig(rawConnectionString: string): {
+export function buildPgPoolConfig(
+  rawConnectionString: string,
+  options: { serverless?: boolean } = {}
+): {
   host: string;
   port: number;
   user: string;
@@ -129,6 +132,9 @@ export function buildPgPoolConfig(rawConnectionString: string): {
   database: string;
   ssl: false | { rejectUnauthorized: boolean };
   max: number;
+  idleTimeoutMillis: number;
+  connectionTimeoutMillis: number;
+  maxUses: number;
 } {
   const trimmed = rawConnectionString.trim();
   const schemeMatch = /^postgres(?:ql)?:\/\/(.+)$/i.exec(trimmed);
@@ -212,7 +218,22 @@ export function buildPgPoolConfig(rawConnectionString: string): {
   const isLocal = host === 'localhost' || host === '127.0.0.1';
   const ssl = isLocal || sslMode === 'disable' ? false : { rejectUnauthorized: false };
 
-  return { host, port, user, password, database, ssl, max: 10 };
+  // Vercel functions are short-lived and horizontally scaled. Keep one
+  // connection per instance so aggregate connections cannot exhaust a small
+  // Supabase Session Pooler. Local/long-lived servers retain the larger pool.
+  const serverless = options.serverless ?? Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+  return {
+    host,
+    port,
+    user,
+    password,
+    database,
+    ssl,
+    max: serverless ? 1 : 10,
+    idleTimeoutMillis: 5_000,
+    connectionTimeoutMillis: 5_000,
+    maxUses: 7_500,
+  };
 }
 
 function getPgPool(): Pool {
