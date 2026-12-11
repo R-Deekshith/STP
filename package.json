@@ -14,6 +14,8 @@
     "verify:providers": "tsx scripts/verify-providers.ts"
   },
   "dependencies": {
+    "@sentry/node": "^11.27.0",
+    "@sentry/react": "^11.27.0",
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",

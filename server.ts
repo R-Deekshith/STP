@@ -1,4 +1,6 @@
+import './instrument.ts';
 import express from 'express';
+import * as Sentry from '@sentry/node';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,6 +173,7 @@ export function createApiApp(): express.Express {
   });
 
   app.use('/api/v1', createApiRouter());
+  Sentry.setupExpressErrorHandler(app);
   return app;
 }
 
