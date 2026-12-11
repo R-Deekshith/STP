@@ -24,7 +24,7 @@ async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export function resolveSafeHttpsBase(rawBase: string | undefined, defaultBase: string): string {
-  const candidate = (rawBase || defaultBase).trim().replace(/\\/+$/, '');
+  const candidate = (rawBase || defaultBase).trim().replace(/\/+$/, '');
   let parsed: URL;
   let official: URL;
   try {
