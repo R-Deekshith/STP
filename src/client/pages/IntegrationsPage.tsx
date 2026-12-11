@@ -24,7 +24,6 @@ export function IntegrationsPage() {
   const [deploymentSlug, setDeploymentSlug] = useState('');
   const [domainId, setDomainId] = useState('');
   const [containerRepoId, setContainerRepoId] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
   const [connecting, setConnecting] = useState(false);
 
   // Sync modal
@@ -66,7 +65,6 @@ export function IntegrationsPage() {
     setDeploymentSlug(item.config.deploymentSlug || '');
     setDomainId(item.config.domainId || '');
     setContainerRepoId(item.config.containerRepoId || '');
-    setBaseUrl(item.config.baseUrl || '');
     setError(null);
   };
 
@@ -90,7 +88,6 @@ export function IntegrationsPage() {
           deploymentSlug: deploymentSlug.trim() || undefined,
           domainId: domainId.trim() || undefined,
           containerRepoId: containerRepoId.trim() || undefined,
-          baseUrl: baseUrl.trim() || undefined,
         },
       });
       setIntegrations((prev) => prev.map((i) => (i.provider === editing.provider ? res.integration : i)));
@@ -421,19 +418,6 @@ export function IntegrationsPage() {
                       className="w-full px-3 py-2 text-sm rounded-md border border-slate-700 bg-[#090D16] text-white"
                     />
                   </div>
-                </div>
-              )}
-
-              {(editing.provider === 'aquilax' || editing.provider === 'aikido') && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Custom Regional Base URL (HTTPS, optional)</label>
-                  <input
-                    type="url"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder={editing.provider === 'aikido' ? 'https://app.aikido.dev' : 'https://aquilax.ai'}
-                    className="w-full px-3 py-2 text-sm rounded-md border border-slate-700 bg-[#090D16] text-white"
-                  />
                 </div>
               )}
 
