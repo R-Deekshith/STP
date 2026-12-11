@@ -1,0 +1,32 @@
+-- STP migration 006: add indexes for foreign-key lookup and cascade paths.
+-- These indexes are additive and do not modify or remove application records.
+CREATE INDEX IF NOT EXISTS idx_activity_logs_user_id_fk ON public.activity_logs (user_id);
+CREATE INDEX IF NOT EXISTS idx_assessment_findings_finding_id_fk ON public.assessment_findings (finding_id);
+CREATE INDEX IF NOT EXISTS idx_assessment_jobs_assessment_id_fk ON public.assessment_jobs (assessment_id);
+CREATE INDEX IF NOT EXISTS idx_assessment_jobs_workspace_id_fk ON public.assessment_jobs (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_assessment_scanners_scanner_id_fk ON public.assessment_scanners (scanner_id);
+CREATE INDEX IF NOT EXISTS idx_assessments_created_by_fk ON public.assessments (created_by);
+CREATE INDEX IF NOT EXISTS idx_finding_events_actor_id_fk ON public.finding_events (actor_id);
+CREATE INDEX IF NOT EXISTS idx_finding_events_workspace_id_fk ON public.finding_events (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_findings_assessment_id_fk ON public.findings (assessment_id);
+CREATE INDEX IF NOT EXISTS idx_findings_assigned_to_fk ON public.findings (assigned_to);
+CREATE INDEX IF NOT EXISTS idx_integrations_created_by_fk ON public.integrations (created_by);
+CREATE INDEX IF NOT EXISTS idx_project_files_uploaded_by_fk ON public.project_files (uploaded_by);
+CREATE INDEX IF NOT EXISTS idx_project_files_workspace_id_fk ON public.project_files (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_project_upload_sessions_project_id_fk ON public.project_upload_sessions (project_id);
+CREATE INDEX IF NOT EXISTS idx_project_upload_sessions_uploaded_by_fk ON public.project_upload_sessions (uploaded_by);
+CREATE INDEX IF NOT EXISTS idx_project_upload_sessions_workspace_id_fk ON public.project_upload_sessions (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_projects_owner_id_fk ON public.projects (owner_id);
+CREATE INDEX IF NOT EXISTS idx_remediation_notes_author_id_fk ON public.remediation_notes (author_id);
+CREATE INDEX IF NOT EXISTS idx_remediation_notes_finding_id_fk ON public.remediation_notes (finding_id);
+CREATE INDEX IF NOT EXISTS idx_remediation_notes_workspace_id_fk ON public.remediation_notes (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_reports_created_by_fk ON public.reports (created_by);
+CREATE INDEX IF NOT EXISTS idx_reports_project_id_fk ON public.reports (project_id);
+CREATE INDEX IF NOT EXISTS idx_reports_workspace_id_fk ON public.reports (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_scanner_configurations_scanner_id_fk ON public.scanner_configurations (scanner_id);
+CREATE INDEX IF NOT EXISTS idx_scanner_configurations_updated_by_fk ON public.scanner_configurations (updated_by);
+CREATE INDEX IF NOT EXISTS idx_scanner_connections_scanner_id_fk ON public.scanner_connections (scanner_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id_fk ON public.sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id_fk ON public.sessions (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_workspace_members_user_id_fk ON public.workspace_members (user_id);
+CREATE INDEX IF NOT EXISTS idx_workspaces_created_by_fk ON public.workspaces (created_by);
