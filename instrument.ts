@@ -15,7 +15,8 @@ function sanitizeRecord(record: Record<string, unknown>): void {
     }
     const value = record[key];
     if (typeof value === 'string') {
-      record[key] = redactSensitiveText(value);
+      const sanitized = redactSensitiveText(value);
+      record[key] = /url|href/i.test(key) ? stripUrlQuery(sanitized) : sanitized;
     }
   }
 }
@@ -34,9 +35,14 @@ if (dsn) {
       httpHeaders: false,
       httpBodies: [],
       urlQueryParams: false,
-      databaseQueryData: false,
+      graphQL: { document: false, variables: false },
       genAI: { inputs: false, outputs: false },
-    },
+      mcp: { inputs: false, outputs: false },
+      databaseQueryData: false,
+      queues: false,
+      stackFrameVariables: false,
+      frameContextLines: 0,
+    } satisfies Sentry.ExhaustiveDataCollection,
     initialScope: {
       tags: { service: 'stp-api' },
     },
