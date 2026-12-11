@@ -18,17 +18,58 @@ function isPrivateOrBlockedIPv4(ip: string): boolean {
   return false;
 }
 
-function isPrivateOrBlockedIPv6(ip: string): boolean {
-  const normalized = ip.toLowerCase();
-  if (normalized === '::' || normalized === '::1') return true;
-  if (normalized.startsWith('fe80:') || normalized.startsWith('fe80')) return true; // link-local
-  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // ULA fc00::/7
-  if (normalized.startsWith('::ffff:')) {
-    const v4 = normalized.slice(7);
-    if (net.isIPv4(v4)) {
-      return isPrivateOrBlockedIPv4(v4);
-    }
+function parseIpv6Hextets(ip: string): number[] | null {
+  let address = ip.toLowerCase().split('%')[0];
+  const dottedTail = address.match(/(\\d{1,3}(?:\\.\\d{1,3}){3})$/);
+  if (dottedTail) {
+    const octets = dottedTail[1].split('.').map((part) => Number.parseInt(part, 10));
+    if (octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+    const high = ((octets[0] << 8) | octets[1]).toString(16);
+    const low = ((octets[2] << 8) | octets[3]).toString(16);
+    address = address.slice(0, -dottedTail[1].length) + high + ':' + low;
   }
+
+  const halves = address.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - left.length - right.length;
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null;
+
+  const parts = [...left, ...Array(missing).fill('0'), ...right];
+  if (parts.length !== 8 || parts.some((part) => !/^[0-9a-f]{1,4}$/i.test(part))) return null;
+  return parts.map((part) => Number.parseInt(part, 16));
+}
+
+function isPrivateOrBlockedIPv6(ip: string): boolean {
+  const h = parseIpv6Hextets(ip);
+  if (!h) return true;
+
+  const allZeroPrefix = h.slice(0, 6).every((part) => part === 0);
+  if (h.every((part) => part === 0)) return true; // unspecified
+  if (allZeroPrefix && h[6] === 0 && h[7] === 1) return true; // loopback
+  if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((h[0] & 0xff00) === 0xff00) return true; // multicast
+
+  // IPv4-mapped and IPv4-compatible IPv6 addresses must inherit the IPv4 blocklist.
+  const mappedV4 = h.slice(0, 5).every((part) => part === 0) && h[5] === 0xffff;
+  const compatibleV4 = allZeroPrefix;
+  const nat64V4 = h[0] === 0x0064 && h[1] === 0xff9b && h.slice(2, 6).every((part) => part === 0);
+  if (mappedV4 || compatibleV4 || nat64V4) {
+    const offset = 6;
+    const v4 = [
+      h[offset] >> 8,
+      h[offset] & 0xff,
+      h[offset + 1] >> 8,
+      h[offset + 1] & 0xff,
+    ].join('.');
+    return isPrivateOrBlockedIPv4(v4);
+  }
+
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // documentation range
+  if (h[0] === 0x2001 && h[1] === 0x0000) return true; // Teredo tunneling
+  if (h[0] === 0x2002) return true; // 6to4 transition range
   return false;
 }
 
