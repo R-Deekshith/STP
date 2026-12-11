@@ -140,6 +140,61 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     assert.ok(!dependencies.some((dep) => dep.name === 'oldRange'));
   });
 
+  it('reads npm lockfile v1 nested dependencies and v2 scoped package records', () => {
+    const v1Dir = path.join(tempDir, 'npm-lock-v1');
+    fs.mkdirSync(v1Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(v1Dir, 'npm-shrinkwrap.json'),
+      JSON.stringify({
+        lockfileVersion: 1,
+        dependencies: {
+          parent: { version: '1.0.0', dependencies: { nested: { version: '2.1.0' } } },
+          secondParent: { version: '3.0.0', dependencies: { nested: { version: '2.1.0' } } },
+        },
+      })
+    );
+    const v1Deps = collectDependencies(v1Dir);
+    assert.ok(v1Deps.some((dep) => dep.name === 'parent' && dep.version === '1.0.0'));
+    assert.ok(v1Deps.some((dep) => dep.name === 'nested' && dep.version === '2.1.0'));
+    assert.equal(v1Deps.filter((dep) => dep.name === 'nested' && dep.version === '2.1.0').length, 1);
+
+    const v2Dir = path.join(tempDir, 'npm-lock-v2');
+    fs.mkdirSync(v2Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(v2Dir, 'package-lock.json'),
+      JSON.stringify({
+        lockfileVersion: 2,
+        packages: {
+          '': { name: 'portfolio' },
+          'node_modules/parent': { version: '1.2.3' },
+          'node_modules/parent/node_modules/nested': { version: '4.5.6' },
+          'node_modules/@scope/widget': { version: '7.8.9' },
+        },
+        dependencies: {
+          parent: { version: '1.2.3', dependencies: { nested: { version: '4.5.6' } } },
+        },
+      })
+    );
+    const v2Deps = collectDependencies(v2Dir);
+    assert.ok(v2Deps.some((dep) => dep.name === 'parent' && dep.version === '1.2.3'));
+    assert.ok(v2Deps.some((dep) => dep.name === 'nested' && dep.version === '4.5.6'));
+    assert.ok(v2Deps.some((dep) => dep.name === '@scope/widget' && dep.version === '7.8.9'));
+    assert.equal(v2Deps.filter((dep) => dep.name === 'parent' && dep.version === '1.2.3').length, 1);
+  });
+
+  it('ignores malformed npm lockfiles while retaining exact manifest dependencies', () => {
+    const malformedDir = path.join(tempDir, 'npm-lock-malformed');
+    fs.mkdirSync(malformedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(malformedDir, 'package.json'),
+      JSON.stringify({ dependencies: { lodash: '4.17.21', ranged: '^1.2.3' } })
+    );
+    fs.writeFileSync(path.join(malformedDir, 'package-lock.json'), '{ invalid json');
+    const deps = collectDependencies(malformedDir);
+    assert.ok(deps.some((dep) => dep.name === 'lodash' && dep.version === '4.17.21'));
+    assert.ok(!deps.some((dep) => dep.name === 'ranged'));
+  });
+
   it('uses the signed Supabase TUS endpoint for presigned ZIP uploads', () => {
     assert.equal(
       getResumableUploadEndpoint('https://adynnqlcturjfdddfitq.supabase.co'),
