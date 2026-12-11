@@ -439,7 +439,7 @@ export async function createAndQueueAssessment(
   for (const adapter of adapters) {
     if (adapter.id === 'osv' && !archiveInfo?.extractDir) {
       throw new Error(
-        'OSV.dev vulnerability lookup requires an uploaded project ZIP containing package.json, requirements.txt, or go.mod.'
+        'OSV.dev vulnerability lookup requires an uploaded project ZIP containing bun.lock, package-lock.json, npm-shrinkwrap.json, package.json, requirements.txt, or go.mod.'
       );
     }
     if (adapter.id === 'gitguardian' && !input.configuration?.fetchOnly && !archiveInfo?.extractDir) {
