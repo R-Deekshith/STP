@@ -521,8 +521,3 @@ export async function getActiveProjectArchiveInfo(
     storageObjectPath: row.storage_object_path ?? null,
   };
 }
-
-export async function getActiveProjectExtractDir(workspaceId: string, projectId: string): Promise<string | null> {
-  const info = await getActiveProjectArchiveInfo(workspaceId, projectId);
-  return info?.extractDir ?? null;
-}

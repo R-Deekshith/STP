@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowUpRight, Play, Plus, RefreshCw } from 'lucide-react';
 import { api, type OverviewResponse } from '../api';
 import {

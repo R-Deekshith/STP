@@ -71,10 +71,6 @@ export function getProviderAdapter(id: string): ProviderAdapter | undefined {
   return ADAPTER_MAP.get(id as ProviderId);
 }
 
-export function getAllProviderAdapters(): ProviderAdapter[] {
-  return ALL_PROVIDER_ADAPTERS;
-}
-
 export async function syncProviderRegistryTable(): Promise<void> {
   const db = getDb();
   const now = new Date().toISOString();

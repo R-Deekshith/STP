@@ -20,10 +20,6 @@ let initPromise: Promise<void> | null = null;
 let initCompleted = false;
 let lastInitError: string | null = null;
 
-export function getInitializationError(): string | null {
-  return lastInitError;
-}
-
 export function ensureStpInitialized(): Promise<void> {
   if (initCompleted) {
     return Promise.resolve();
