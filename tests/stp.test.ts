@@ -27,6 +27,7 @@ import {
   probelyAdapter,
 } from '../src/server/providers/activeScanAdapters.ts';
 import { ALL_PROVIDER_ADAPTERS } from '../src/server/providers/registry.ts';
+import { epssAdapter, kevAdapter, osvAdapter } from '../src/server/providers/intelligenceAdapters.ts';
 import { githubAdapter } from '../src/server/providers/retrievalAdapters.ts';
 import { decryptSecret, encryptSecret, redactSensitiveText } from '../src/server/security/crypto.ts';
 import { validateSafeRemoteTarget } from '../src/server/security/ssrf.ts';
@@ -452,6 +453,37 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
       );
       assert.ok(!result.message.includes('HTTP 404') && !result.message.includes('HTTP 405'), `${id} endpoint returned wrong route/method: ${result.message}`);
     }
+  });
+
+  it('marks EPSS, CISA KEV, and OSV as skipped when their required project inputs are absent', async () => {
+    const emptySourceDir = fs.mkdtempSync(path.join(tempDir, 'empty-source-'));
+    const context = {
+      workspaceId: 'ws-test',
+      projectId: 'project-test',
+      projectName: 'Static Portfolio',
+      projectType: 'Web Application' as const,
+      repositoryUrl: null,
+      repositoryBranch: null,
+      targetUrl: null,
+      allowedTargets: [],
+      extractDir: emptySourceDir,
+      zipFilePath: null,
+      providerConfig: {},
+      assessmentConfig: {},
+    };
+
+    try {
+      for (const adapter of [epssAdapter, kevAdapter, osvAdapter]) {
+        const result = await adapter.execute(context);
+        assert.equal(result.findings.length, 0);
+        assert.equal(result.warnings.length, 0);
+        assert.ok(result.skippedReason, `${adapter.id} should explain why it was skipped`);
+      }
+    } finally {
+      fs.rmSync(emptySourceDir, { recursive: true, force: true });
+    }
+
+    assert.equal(resolveAssessmentScannerStatusLabel('completed', null, 'Skipped: no applicable inputs'), 'Skipped');
   });
 
   it('runs real OSV.dev lookup on uploaded manifests and enriches with FIRST EPSS & CISA KEV', async () => {
