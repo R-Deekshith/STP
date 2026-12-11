@@ -173,6 +173,12 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     assert.ok(!dependencies.some((dep) => dep.name === 'invalid-range'));
   });
 
+  it('detects pinned versions from the repository Bun lockfile', () => {
+    const dependencies = collectDependencies(process.cwd());
+    assert.ok(dependencies.some((dep) => dep.name === 'react' && dep.version === '19.3.1' && dep.manifestFile === 'bun.lock'));
+    assert.ok(dependencies.some((dep) => dep.name === 'vite' && dep.version === '8.4.2' && dep.manifestFile === 'bun.lock'));
+  });
+
   it('reads Bun lockfile v1 package tuple arrays', () => {
     const bunDir = path.join(tempDir, 'bun-lock-v1');
     fs.mkdirSync(bunDir, { recursive: true });
