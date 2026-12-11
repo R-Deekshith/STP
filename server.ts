@@ -1,6 +1,7 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import helmet from 'helmet';
 import {
@@ -78,10 +79,30 @@ export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', true);
 
+  const isProduction = process.env.NODE_ENV === 'production';
   app.use(
     helmet({
-      contentSecurityPolicy: false,
-      xFrameOptions: false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          baseUri: ["'self'"],
+          connectSrc: [
+            "'self'",
+            'https://*.supabase.co',
+            'wss://*.supabase.co',
+            ...(!isProduction ? ['http://localhost:*', 'ws://localhost:*'] : []),
+          ],
+          fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+          formAction: ["'self'"],
+          frameAncestors: ["'none'"],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https://*.supabase.co'],
+          objectSrc: ["'none'"],
+          scriptSrc: ["'self'", ...(!isProduction ? ["'unsafe-inline'", "'unsafe-eval'"] : [])],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          ...(isProduction ? { upgradeInsecureRequests: [] } : {}),
+        },
+      },
+      frameguard: { action: 'deny' },
       crossOriginEmbedderPolicy: false,
       referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     })
@@ -190,14 +211,15 @@ export async function createStpServer() {
 
 const isDirectEntry =
   process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectEntry) {
   const port = Number.parseInt(process.env.PORT || '3000', 10);
   createStpServer()
     .then((app) => {
       app.listen(port, '0.0.0.0', () => {
-        console.log(`STP server listening on http://0.0.0.0:${port}`);
+        console.log(`STP server ready at http://localhost:${port}/`);
+        console.log(`Network binding: 0.0.0.0:${port}`);
       });
     })
     .catch((err) => {

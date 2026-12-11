@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, Play, Plus, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, Plus, RefreshCw } from 'lucide-react';
 import { api, type OverviewResponse } from '../api';
 import {
   AssessmentTrendChart,
@@ -27,12 +27,10 @@ export function OverviewPage({
   onNavigate,
   onFilterFindings,
   onSelectProject,
-  onTriggerDemoLoad,
 }: {
   onNavigate: (section: NavSection) => void;
   onFilterFindings: (filter: { severity?: SeverityLevel; status?: string }) => void;
   onSelectProject: (projectId: string) => void;
-  onTriggerDemoLoad: () => void;
 }) {
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -87,7 +85,7 @@ export function OverviewPage({
             <div>
               <h2 className="text-lg font-semibold text-white">Welcome to your Security Testing Workspace</h2>
               <p className="mt-1.5 text-sm text-slate-300 max-w-2xl leading-relaxed">
-                Every metric on this dashboard comes directly from stored assessments, external security API integrations, and vulnerability intelligence feeds (OSV.dev, FIRST EPSS, CISA KEV). Create a project, connect external providers or upload a ZIP archive, or load a clearly labeled Demo Dataset to inspect the workflow.
+                Every metric on this dashboard comes directly from stored assessments, external security API integrations, and vulnerability intelligence feeds (OSV.dev, FIRST EPSS, CISA KEV). Create a project, connect external providers, or upload a ZIP archive to begin.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -98,14 +96,6 @@ export function OverviewPage({
               >
                 <Plus className="w-4 h-4" />
                 <span>Create First Project</span>
-              </button>
-              <button
-                type="button"
-                onClick={onTriggerDemoLoad}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap"
-              >
-                <Play className="w-4 h-4 text-teal-400" />
-                <span>Load Labeled Demo Data</span>
               </button>
             </div>
           </div>

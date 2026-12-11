@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import { z } from 'zod';
-import { getDb, getRuntimeStatus } from '../db/database.ts';
+import { getDb, getRuntimeStatus, isLocalFallbackAllowed, isSupabaseStorageConfigured } from '../db/database.ts';
 import {
   AUTHENTICATED_INTEGRATION_IDS,
   getOperationalTestingCategories,
@@ -12,6 +12,7 @@ import {
   updateProviderConfig,
 } from '../providers/registry.ts';
 import { rateLimit } from '../security/rateLimit.ts';
+import { generateId } from '../security/crypto.ts';
 import { listActivityLogs, logActivity } from '../services/activityService.ts';
 import {
   assessmentEvents,
@@ -30,7 +31,6 @@ import {
   requireRole,
   revokeSession,
 } from '../services/authService.ts';
-import { clearDemoWorkspaceData, loadDemoWorkspaceData } from '../services/demoService.ts';
 import {
   addRemediationNote,
   getFindingDetail,
@@ -62,18 +62,18 @@ import {
   getWritableStorageSubdir,
   listProjectFiles,
   processProjectZipUpload,
+  processProjectZipUploadFromStorage,
 } from '../services/uploadService.ts';
+import { createSignedZipUpload, deleteZipFromSupabaseStorage } from '../services/supabaseStorageService.ts';
 import type { IntegrationProvider } from '../../shared/types.ts';
 
 const tmpUploadDir = getWritableStorageSubdir('tmp', 'stp-tmp');
 
-const maxUploadMb = Number.parseInt(process.env.STP_MAX_UPLOAD_MB || '250', 10);
 const upload = multer({
   dest: tmpUploadDir,
-  limits: {
-    fileSize: (Number.isFinite(maxUploadMb) && maxUploadMb > 0 ? maxUploadMb : 250) * 1024 * 1024,
-    files: 1,
-  },
+  // File-size limits are delegated to the storage provider's configurable bucket quota.
+  // Production browser uploads bypass this function and use resumable direct-to-Storage uploads.
+  limits: { files: 1 },
 });
 
 function sendError(res: Response, status: number, code: string, message: string, details?: unknown) {
@@ -258,30 +258,6 @@ export function createApiRouter(): express.Router {
         metadata: { retentionDays: nextRetention },
       });
       res.json({ workspace: { ...req.auth!.workspace, name: nextName, retentionDays: nextRetention } });
-    })
-  );
-
-  router.post(
-    '/workspaces/demo/load',
-    requireAuth,
-    requireRole('owner', 'admin'),
-    asyncHandler(async (req, res) => {
-      try {
-        const result = await loadDemoWorkspaceData(req.auth!);
-        res.status(201).json(result);
-      } catch (err) {
-        sendError(res, 400, 'DEMO_LOAD_ERROR', err instanceof Error ? err.message : 'Unable to load demo data.');
-      }
-    })
-  );
-
-  router.delete(
-    '/workspaces/demo/clear',
-    requireAuth,
-    requireRole('owner', 'admin'),
-    asyncHandler(async (req, res) => {
-      const result = await clearDemoWorkspaceData(req.auth!);
-      res.json(result);
     })
   );
 
@@ -479,10 +455,145 @@ export function createApiRouter(): express.Router {
   );
 
   // --- UPLOADS ---
+  const createZipUploadSchema = z.object({
+    originalFilename: z.string().min(1).max(255),
+  });
+  const completeZipUploadSchema = z.object({
+    fileId: z.string().min(1).max(100),
+  });
+
+  router.post(
+    '/uploads/projects/:projectId/zip/sign',
+    requireAuth,
+    requireRole('owner', 'admin', 'analyst'),
+    asyncHandler(async (req, res) => {
+      const body = parseBody(createZipUploadSchema, req, res);
+      if (!body) return;
+
+      const projectId = String(req.params.projectId);
+      const project = await getDb().get<{ id: string }>(
+        'SELECT id FROM projects WHERE id = ? AND workspace_id = ?',
+        projectId,
+        req.auth!.workspace.id
+      );
+      if (!project) return sendError(res, 404, 'PROJECT_NOT_FOUND', 'Project not found in your workspace.');
+
+      const originalFilename = path.basename(body.originalFilename.replace(/\\/g, '/'));
+      if (!originalFilename.toLowerCase().endsWith('.zip')) {
+        return sendError(res, 400, 'INVALID_FORMAT', 'Only .zip source archives are supported.');
+      }
+
+      if (!isSupabaseStorageConfigured()) {
+        if (!isLocalFallbackAllowed()) {
+          return sendError(res, 503, 'STORAGE_UNAVAILABLE', 'Direct archive storage is not configured.');
+        }
+        return res.json({ mode: 'server' });
+      }
+
+      const now = new Date();
+      const expiredUploads = await getDb().all<{ object_path: string }>(
+        'SELECT object_path FROM project_upload_sessions WHERE expires_at <= ?',
+        now.toISOString()
+      );
+      await Promise.all(
+        expiredUploads.map((item) => deleteZipFromSupabaseStorage(item.object_path).catch(() => {}))
+      );
+      await getDb().run('DELETE FROM project_upload_sessions WHERE expires_at <= ?', now.toISOString());
+
+      const fileId = generateId('file');
+      const signed = await createSignedZipUpload({
+        workspaceId: req.auth!.workspace.id,
+        projectId,
+        fileId,
+      });
+      const expiresAt = new Date(now.getTime() + 90 * 60 * 1000).toISOString();
+
+      try {
+        await getDb().run(
+          `INSERT INTO project_upload_sessions
+            (id, workspace_id, project_id, object_path, original_filename, uploaded_by, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          fileId,
+          req.auth!.workspace.id,
+          projectId,
+          signed.objectPath,
+          originalFilename,
+          req.auth!.user.id,
+          now.toISOString(),
+          expiresAt
+        );
+      } catch (error) {
+        // A signed URL that could not be registered must not leave an untracked upload target.
+        await deleteZipFromSupabaseStorage(signed.objectPath).catch(() => {});
+        throw error;
+      }
+
+      res.json({
+        mode: 'supabase_tus',
+        fileId,
+        endpoint: signed.endpoint,
+        token: signed.token,
+        bucket: signed.bucket,
+        objectPath: signed.objectPath,
+      });
+    })
+  );
+
+  router.post(
+    '/uploads/projects/:projectId/zip/complete',
+    requireAuth,
+    requireRole('owner', 'admin', 'analyst'),
+    asyncHandler(async (req, res) => {
+      const body = parseBody(completeZipUploadSchema, req, res);
+      if (!body) return;
+
+      const session = await getDb().get<{
+        id: string;
+        original_filename: string;
+        object_path: string;
+      }>(
+        `SELECT id, original_filename, object_path
+         FROM project_upload_sessions
+         WHERE id = ? AND workspace_id = ? AND project_id = ? AND uploaded_by = ? AND expires_at > ?`,
+        body.fileId,
+        req.auth!.workspace.id,
+        String(req.params.projectId),
+        req.auth!.user.id,
+        new Date().toISOString()
+      );
+      if (!session) {
+        return sendError(res, 404, 'UPLOAD_SESSION_NOT_FOUND', 'Upload session expired or does not belong to this project.');
+      }
+
+      try {
+        const fileRecord = await processProjectZipUploadFromStorage({
+          auth: req.auth!,
+          projectId: String(req.params.projectId),
+          fileId: session.id,
+          originalFilename: session.original_filename,
+          storageObjectPath: session.object_path,
+        });
+        await getDb().run('DELETE FROM project_upload_sessions WHERE id = ?', session.id);
+        res.status(201).json({ file: fileRecord });
+      } catch (err) {
+        await getDb().run('DELETE FROM project_upload_sessions WHERE id = ?', session.id).catch(() => {});
+        sendError(res, 400, 'ARCHIVE_REJECTED', err instanceof Error ? err.message : 'Archive validation failed.');
+      }
+    })
+  );
+
+  // Local-development fallback. Production browser uploads go directly to Supabase Storage
+  // using the signed resumable endpoint above, bypassing Vercel's function request-body limit.
   router.post(
     '/uploads/projects/:projectId/zip',
     requireAuth,
     requireRole('owner', 'admin', 'analyst'),
+    (req, res, next) => {
+      if (process.env.VERCEL || process.env.VERCEL_ENV) {
+        return sendError(res, 400, 'DIRECT_UPLOAD_REQUIRED', 'Use the secure direct-to-Storage upload flow.');
+      }
+      next();
+    },
     upload.single('archive'),
     asyncHandler(async (req, res) => {
       if (!req.file) {
@@ -490,7 +601,7 @@ export function createApiRouter(): express.Router {
       }
 
       const tempPath = req.file.path;
-      const originalName = path.basename(req.file.originalname || 'archive.zip');
+      const originalName = path.basename((req.file.originalname || 'archive.zip').replace(/\\/g, '/'));
       if (!originalName.toLowerCase().endsWith('.zip')) {
         if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true });
         return sendError(res, 400, 'INVALID_FORMAT', 'Only .zip source archives are supported.');
@@ -508,9 +619,7 @@ export function createApiRouter(): express.Router {
       } catch (err) {
         sendError(res, 400, 'ARCHIVE_REJECTED', err instanceof Error ? err.message : 'Archive validation failed.');
       } finally {
-        if (fs.existsSync(tempPath)) {
-          fs.rmSync(tempPath, { force: true });
-        }
+        if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true });
       }
     })
   );

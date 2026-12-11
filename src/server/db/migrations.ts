@@ -435,5 +435,53 @@ export async function runMigrations(): Promise<void> {
       );
     }
   }
+  if (!applied.has(3)) {
+    await withTransaction(async (tx) => {
+      await tx.exec(`
+        CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+          bucket_key TEXT PRIMARY KEY,
+          request_count INTEGER NOT NULL,
+          reset_at BIGINT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rate_limit_reset_at ON rate_limit_buckets(reset_at);
+      `);
+      if (db.dialect === 'postgres') {
+        await tx.exec('ALTER TABLE rate_limit_buckets ENABLE ROW LEVEL SECURITY;');
+      }
+      await tx.run(
+        'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING',
+        3,
+        '003_shared_database_rate_limits',
+        new Date().toISOString()
+      );
+    });
+  }
+  if (!applied.has(4)) {
+    await withTransaction(async (tx) => {
+      await tx.exec(`
+        CREATE TABLE IF NOT EXISTS project_upload_sessions (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          object_path TEXT NOT NULL UNIQUE,
+          original_filename TEXT NOT NULL,
+          uploaded_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_upload_sessions_expiry
+          ON project_upload_sessions(expires_at);
+      `);
+      if (db.dialect === 'postgres') {
+        await tx.exec('ALTER TABLE project_upload_sessions ENABLE ROW LEVEL SECURITY;');
+      }
+      await tx.run(
+        'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?) ON CONFLICT(version) DO NOTHING',
+        4,
+        '004_secure_direct_project_uploads',
+        new Date().toISOString()
+      );
+    });
+  }
 }
 

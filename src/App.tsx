@@ -58,7 +58,6 @@ export default function App() {
     assessmentId?: string;
   }>({});
   const [reportSelectedFindings, setReportSelectedFindings] = useState<string[] | undefined>(undefined);
-  const [overviewKey, setOverviewKey] = useState(0);
 
   // Header menus
   const [notifOpen, setNotifOpen] = useState(false);
@@ -71,7 +70,7 @@ export default function App() {
       .listActivity({ limit: 5 })
       .then((res) => setRecentEvents(res.items))
       .catch(() => {});
-  }, [user, section, overviewKey]);
+  }, [user, section]);
 
   const handleAuthenticated = (token: string, authedUser: UserDTO, authedWorkspace: WorkspaceDTO) => {
     setAuthToken(token);
@@ -91,15 +90,6 @@ export default function App() {
     setWorkspace(null);
     setProfileOpen(false);
     setNotifOpen(false);
-  };
-
-  const handleTriggerDemoLoad = async () => {
-    try {
-      await api.loadDemoData();
-      setOverviewKey((k) => k + 1);
-    } catch {
-      setSection('settings');
-    }
   };
 
   if (!user || !workspace) {
@@ -321,11 +311,9 @@ export default function App() {
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
           {section === 'overview' && (
             <OverviewPage
-              key={overviewKey}
               onNavigate={navigateTo}
               onFilterFindings={(f) => setFindingsFilter(f)}
               onSelectProject={(pid) => setSelectedProjectId(pid)}
-              onTriggerDemoLoad={handleTriggerDemoLoad}
             />
           )}
 

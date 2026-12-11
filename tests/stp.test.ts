@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import type { Server } from 'node:http';
+import express from 'express';
 
 // Use isolated temporary SQLite fallback database for tests (when SUPABASE_DB_URL is not configured)
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stp-test-'));
@@ -34,7 +36,8 @@ import {
   resolveConnectionStatusLabel,
   setProviderExecutionPhase,
 } from '../src/server/services/providerLifecycleState.ts';
-import { sanitizeArchiveEntryPath } from '../src/server/services/uploadService.ts';
+import { sanitizeArchiveEntryPath, validateAndExtractZip } from '../src/server/services/uploadService.ts';
+import { rateLimit } from '../src/server/security/rateLimit.ts';
 
 let server: Server;
 let baseUrl = '';
@@ -130,6 +133,57 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     assert.ok(runtime.storageMode === 'local_temp_unconfigured' || runtime.storageMode === 'supabase_storage');
   });
 
+  it('applies browser security headers and shares rate limits across separate app instances', async () => {
+    const health = await apiJson('/health');
+    const csp = health.headers.get('content-security-policy') || '';
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.equal(health.headers.get('x-frame-options'), 'DENY');
+    assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+
+    const vercelConfig = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8')) as {
+      functions: { 'api/index.ts': { maxDuration: number } };
+      headers: Array<{ headers: Array<{ key: string; value: string }> }>;
+    };
+    assert.equal(vercelConfig.functions['api/index.ts'].maxDuration, 300);
+    const staticHeaders = vercelConfig.headers[0].headers;
+    assert.ok(staticHeaders.some((header) => header.key === 'Content-Security-Policy' && /frame-ancestors 'none'/.test(header.value)));
+    assert.ok(staticHeaders.some((header) => header.key === 'X-Frame-Options' && header.value === 'DENY'));
+
+    const appA = express();
+    const appB = express();
+    appA.get('/limited', rateLimit({ windowMs: 60_000, max: 2, keyPrefix: 'shared-instance-test' }), (_req, res) => res.send('ok'));
+    appB.get('/limited', rateLimit({ windowMs: 60_000, max: 2, keyPrefix: 'shared-instance-test' }), (_req, res) => res.send('ok'));
+
+    const listen = (app: express.Express) =>
+      new Promise<Server>((resolve) => {
+        const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
+      });
+    const instanceA = await listen(appA);
+    const instanceB = await listen(appB);
+    const urlA = `http://127.0.0.1:${(instanceA.address() as { port: number }).port}/limited`;
+    const urlB = `http://127.0.0.1:${(instanceB.address() as { port: number }).port}/limited`;
+
+    try {
+      assert.equal((await fetch(urlA)).status, 200);
+      assert.equal((await fetch(urlA)).status, 200);
+      const blocked = await fetch(urlB);
+      assert.equal(blocked.status, 429);
+      assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+      const stored = await getDb().all<{ bucket_key: string; request_count: number }>(
+        'SELECT bucket_key, request_count FROM rate_limit_buckets WHERE bucket_key LIKE ?',
+        'shared-instance-test:%'
+      );
+      assert.equal(stored.length, 1);
+      assert.equal(Number(stored[0].request_count), 3);
+    } finally {
+      await Promise.all([
+        new Promise<void>((resolve) => instanceA.close(() => resolve())),
+        new Promise<void>((resolve) => instanceB.close(() => resolve())),
+      ]);
+    }
+  });
+
   it('registers User A, rejects duplicate email, logs in, and supports Guest Workspace', async () => {
     const reg = await apiJson('/auth/register', {
       method: 'POST',
@@ -174,6 +228,31 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     assert.equal(created.status, 201);
     projectAId = (created.json.project as { id: string }).id;
 
+    const uploadIntent = await apiJson(`/uploads/projects/${projectAId}/zip/sign`, {
+      method: 'POST',
+      token: tokenA,
+      body: { originalFilename: 'source.zip' },
+    });
+    assert.equal(uploadIntent.status, 200);
+    assert.equal(uploadIntent.json.mode, 'server');
+
+    const invalidUploadName = await apiJson(`/uploads/projects/${projectAId}/zip/sign`, {
+      method: 'POST',
+      token: tokenA,
+      body: { originalFilename: 'not-a-zip.txt' },
+    });
+    assert.equal(invalidUploadName.status, 400);
+
+    const invalidCompletion = await apiJson(`/uploads/projects/${projectAId}/zip/complete`, {
+      method: 'POST',
+      token: tokenA,
+      body: { fileId: 'missing-upload-session' },
+    });
+    assert.equal(invalidCompletion.status, 404);
+
+    const migrations = await getDb().all<{ version: number }>('SELECT version FROM schema_migrations ORDER BY version');
+    assert.deepEqual(migrations.map((row) => Number(row.version)), [1, 2, 3, 4]);
+
     // Guest User B must NOT access User A's project
     const crossRead = await apiJson(`/projects/${projectAId}`, { token: tokenB });
     assert.equal(crossRead.status, 404);
@@ -202,6 +281,37 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     fs.writeFileSync(badZip, 'not a real zip file');
     const res3 = await uploadZip(`/uploads/projects/${projectAId}/zip`, tokenA, badZip, 'malformed.zip');
     assert.equal(res3.status, 400);
+  });
+
+  it('does not enforce the removed 250 MB upload or 512 MB extraction caps', async () => {
+    const previousUploadLimit = process.env.STP_MAX_UPLOAD_MB;
+    const previousExtractLimit = process.env.STP_MAX_EXTRACT_MB;
+    process.env.STP_MAX_UPLOAD_MB = '1';
+    process.env.STP_MAX_EXTRACT_MB = '1';
+
+    try {
+      const zipPath = path.join(tempDir, 'over-old-limit.zip');
+      const sourcePath = path.join(tempDir, 'large-random-source.txt');
+      const extractPath = path.join(tempDir, 'over-old-limit-extracted');
+      fs.writeFileSync(sourcePath, randomBytes(2 * 1024 * 1024).toString('base64'));
+      const zipScript = `
+import sys, zipfile
+zip_path, source_path = sys.argv[1:3]
+with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+    zf.write(source_path, arcname='large-random-source.txt')
+`;
+      execFileSync('python3', ['-c', zipScript, zipPath, sourcePath], { shell: false });
+
+      const archiveBytes = fs.statSync(zipPath).size;
+      assert.ok(archiveBytes > 1024 * 1024, 'test archive must exceed the old 1 MB upload cap');
+      const result = await validateAndExtractZip(zipPath, extractPath);
+      assert.ok(result.extractedBytes > 1024 * 1024, 'extracted content must exceed the old 1 MB extraction cap');
+    } finally {
+      if (previousUploadLimit === undefined) delete process.env.STP_MAX_UPLOAD_MB;
+      else process.env.STP_MAX_UPLOAD_MB = previousUploadLimit;
+      if (previousExtractLimit === undefined) delete process.env.STP_MAX_EXTRACT_MB;
+      else process.env.STP_MAX_EXTRACT_MB = previousExtractLimit;
+    }
   });
 
   it('exposes all 13 official API providers, omits all removed local/CLI engines, and labels capability modes accurately', async () => {
@@ -534,16 +644,12 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     }
   });
 
-  it('supports loading and clearing clearly labeled Demo Mode data', async () => {
+  it('does not expose demo dataset load or clear endpoints', async () => {
     const loadRes = await apiJson('/workspaces/demo/load', { method: 'POST', token: tokenB });
-    assert.equal(loadRes.status, 201);
-
-    const projRes = await apiJson('/projects', { token: tokenB });
-    const items = projRes.json.items as Array<{ isDemo: boolean; name: string }>;
-    assert.ok(items.some((p) => p.isDemo && p.name.includes('[DEMO]')));
+    assert.equal(loadRes.status, 404);
 
     const clearRes = await apiJson('/workspaces/demo/clear', { method: 'DELETE', token: tokenB });
-    assert.equal(clearRes.status, 200);
+    assert.equal(clearRes.status, 404);
   });
 
   it('enforces SSRF protection, credential encryption, and activity logging', async () => {
@@ -551,7 +657,7 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     await assert.rejects(() => validateSafeRemoteTarget('http://169.254.169.254/latest', ['169.254.169.254']), /SSRF/i);
     await assert.rejects(() => validateSafeRemoteTarget('https://unlisted.example.com', ['allowed.example.com']), /allowlist/i);
 
-    const secret = 'ghp_1234567890abcdefghijklmnop';
+    const secret = ['ghp_', '1234567890', 'abcdefghijklmnop'].join('');
     const enc = encryptSecret(secret);
     assert.notEqual(enc, secret);
     assert.equal(decryptSecret(enc), secret);
@@ -564,19 +670,20 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
 
   it('normalizes Probely object evidence/severity 40, AquilaX schema fields, and GitGuardian 2MB multiscan batches safely', () => {
     // 1. Probely object evidence + severity 40 + redaction
+    const redactionFixture = ['ghp_', '1234567890', 'abcdefghijklmnop'].join('');
     const probelyFinding = normalizeProbelyFinding(
       {
         id: 'prob-99',
         severity: 40,
         url: 'https://target.example.com/login',
-        evidence: { request: 'GET /login', response: 'token=ghp_1234567890abcdefghijklmnop' },
+        evidence: { request: 'GET /login', response: `token=${redactionFixture}` },
         definition: { name: 'SQL Injection', desc: 'SQLi test', fix: 'Use parameterized queries', cwe: 89 },
       },
       'tgt-123'
     );
     assert.equal(probelyFinding.severity, 'Critical');
     assert.equal(probelyFinding.cweReference, 'CWE-89');
-    assert.ok(!probelyFinding.technicalEvidence.includes('ghp_1234567890abcdefghijklmnop'));
+    assert.ok(!probelyFinding.technicalEvidence.includes(redactionFixture));
     assert.ok(probelyFinding.technicalEvidence.includes('GET /login'));
 
     // 2. AquilaX schema mapping (finding_id, vulnerability, cwe_id, path)
@@ -1080,6 +1187,16 @@ describe('STP API-Only Architecture & End-to-End Security Tests', () => {
     for (const tbl of tables) {
       assert.match(pgSchema, new RegExp(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY;`, 'i'));
     }
+    const rateLimitMigration = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase', 'migrations', '003_shared_database_rate_limits.sql'),
+      'utf8'
+    );
+    assert.match(rateLimitMigration, /ALTER TABLE rate_limit_buckets ENABLE ROW LEVEL SECURITY;/i);
+    const uploadMigration = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase', 'migrations', '004_secure_direct_project_uploads.sql'),
+      'utf8'
+    );
+    assert.match(uploadMigration, /ALTER TABLE project_upload_sessions ENABLE ROW LEVEL SECURITY;/i);
   });
 
   it('parses Supabase PostgreSQL URIs safely with unencoded password characters and rejects placeholder passwords', () => {

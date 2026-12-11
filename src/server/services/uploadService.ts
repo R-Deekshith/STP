@@ -8,19 +8,16 @@ import { generateId } from '../security/crypto.ts';
 import { logActivity } from './activityService.ts';
 import type { AuthContext } from './authService.ts';
 import {
-  downloadZipFromSupabaseStorage,
+  deleteZipFromSupabaseStorage,
+  downloadZipToFileFromSupabaseStorage,
   uploadZipToSupabaseStorage,
 } from './supabaseStorageService.ts';
 import type { ProjectFileDTO } from '../../shared/types.ts';
 
 function getUploadSafeguards() {
-  const maxUploadMb = Number.parseInt(process.env.STP_MAX_UPLOAD_MB || '250', 10);
-  const maxExtractMb = Number.parseInt(process.env.STP_MAX_EXTRACT_MB || '512', 10);
   const maxFiles = Number.parseInt(process.env.STP_MAX_EXTRACT_FILES || '25000', 10);
   const maxCompressionRatio = Number.parseInt(process.env.STP_MAX_ZIP_RATIO || '100', 10);
   return {
-    maxUploadBytes: (Number.isFinite(maxUploadMb) && maxUploadMb > 0 ? maxUploadMb : 250) * 1024 * 1024,
-    maxExtractBytes: (Number.isFinite(maxExtractMb) && maxExtractMb > 0 ? maxExtractMb : 512) * 1024 * 1024,
     maxFiles: Number.isFinite(maxFiles) && maxFiles > 0 ? maxFiles : 25000,
     maxCompressionRatio: Number.isFinite(maxCompressionRatio) && maxCompressionRatio > 1 ? maxCompressionRatio : 100,
   };
@@ -120,10 +117,6 @@ export async function validateAndExtractZip(
   if (stat.size === 0) {
     throw new Error('Archive rejected: uploaded file is empty.');
   }
-  if (stat.size > safeguards.maxUploadBytes) {
-    throw new Error(`Archive rejected: file exceeds operational limit of ${Math.round(safeguards.maxUploadBytes / (1024 * 1024))} MB.`);
-  }
-
   const sha256 = await new Promise<string>((resolve, reject) => {
     const hash = crypto.createHash('sha256');
     const stream = fs.createReadStream(zipPath);
@@ -138,6 +131,7 @@ export async function validateAndExtractZip(
 
   const seenCanonicalPaths = new Set<string>();
   let totalExtractedBytes = 0;
+  let nextDiskCheckBytes = 16 * 1024 * 1024;
   let totalFiles = 0;
 
   await new Promise<void>((resolve, reject) => {
@@ -214,7 +208,7 @@ export async function validateAndExtractZip(
         seenCanonicalPaths.add(canonicalKey);
 
         try {
-          assertDiskHeadroom(extractDir, entry.uncompressedSize);
+          assertDiskHeadroom(extractDir, totalExtractedBytes + entry.uncompressedSize);
         } catch (err) {
           return fail(err instanceof Error ? err : new Error('Disk space check failed.'));
         }
@@ -234,17 +228,16 @@ export async function validateAndExtractZip(
             entryBytes += chunk.length;
             totalExtractedBytes += chunk.length;
 
-            if (totalExtractedBytes > safeguards.maxExtractBytes) {
-              readStream.destroy();
-              writeStream.destroy();
-              fail(
-                new Error(
-                  `Archive rejected: extracted size exceeds operational budget of ${Math.round(
-                    safeguards.maxExtractBytes / (1024 * 1024)
-                  )} MB.`
-                )
-              );
-              return;
+            if (totalExtractedBytes >= nextDiskCheckBytes) {
+              try {
+                assertDiskHeadroom(extractDir, 0);
+                nextDiskCheckBytes = totalExtractedBytes + 16 * 1024 * 1024;
+              } catch (err) {
+                readStream.destroy();
+                writeStream.destroy();
+                fail(err instanceof Error ? err : new Error('Insufficient disk space while extracting the archive.'));
+                return;
+              }
             }
 
             if (entryBytes > 1024 * 1024) {
@@ -298,8 +291,10 @@ export async function processProjectZipUpload(params: {
   tempFilePath: string;
   originalFilename: string;
   archiveSizeBytes: number;
+  fileId?: string;
+  existingStorageObjectPath?: string;
 }): Promise<ProjectFileDTO> {
-  const { auth, projectId, tempFilePath, originalFilename, archiveSizeBytes } = params;
+  const { auth, projectId, tempFilePath, originalFilename, archiveSizeBytes, existingStorageObjectPath } = params;
   const db = getDb();
 
   const project = await db.get<{ id: string; name: string }>(
@@ -313,7 +308,7 @@ export async function processProjectZipUpload(params: {
     throw new Error('Project not found in your workspace.');
   }
 
-  const fileId = generateId('file');
+  const fileId = params.fileId || generateId('file');
   const projectRoot = path.join(getStorageRoot(), auth.workspace.id, projectId, fileId);
   const permanentZipPath = path.join(projectRoot, 'source.zip');
   const extractDir = path.join(projectRoot, 'extracted');
@@ -324,12 +319,14 @@ export async function processProjectZipUpload(params: {
 
     const { fileCount, extractedBytes, sha256 } = await validateAndExtractZip(permanentZipPath, extractDir);
 
-    const storageResult = await uploadZipToSupabaseStorage({
-      workspaceId: auth.workspace.id,
-      projectId,
-      fileId,
-      zipFilePath: permanentZipPath,
-    });
+    const storageResult = existingStorageObjectPath
+      ? { backend: 'supabase' as const, objectPath: existingStorageObjectPath }
+      : await uploadZipToSupabaseStorage({
+          workspaceId: auth.workspace.id,
+          projectId,
+          fileId,
+          zipFilePath: permanentZipPath,
+        });
 
     const now = new Date().toISOString();
 
@@ -403,6 +400,9 @@ export async function processProjectZipUpload(params: {
     if (fs.existsSync(tempFilePath)) {
       fs.rmSync(tempFilePath, { force: true });
     }
+    if (existingStorageObjectPath) {
+      await deleteZipFromSupabaseStorage(existingStorageObjectPath).catch(() => {});
+    }
     void logActivity({
       workspaceId: auth.workspace.id,
       userId: auth.user.id,
@@ -417,6 +417,35 @@ export async function processProjectZipUpload(params: {
       },
     });
     throw err;
+  }
+}
+
+export async function processProjectZipUploadFromStorage(params: {
+  auth: AuthContext;
+  projectId: string;
+  fileId: string;
+  originalFilename: string;
+  storageObjectPath: string;
+}): Promise<ProjectFileDTO> {
+  const tempDir = getWritableStorageSubdir('tmp', 'stp-tmp');
+  const tempFilePath = path.join(tempDir, params.fileId + '-' + generateId('tmp') + '.zip');
+
+  try {
+    await downloadZipToFileFromSupabaseStorage(params.storageObjectPath, tempFilePath);
+    const archiveSizeBytes = fs.statSync(tempFilePath).size;
+    return await processProjectZipUpload({
+      auth: params.auth,
+      projectId: params.projectId,
+      fileId: params.fileId,
+      tempFilePath,
+      originalFilename: params.originalFilename,
+      archiveSizeBytes,
+      existingStorageObjectPath: params.storageObjectPath,
+    });
+  } catch (error) {
+    if (fs.existsSync(tempFilePath)) fs.rmSync(tempFilePath, { force: true });
+    await deleteZipFromSupabaseStorage(params.storageObjectPath).catch(() => {});
+    throw error;
   }
 }
 
@@ -500,11 +529,10 @@ export async function getActiveProjectArchiveInfo(
       resolvedArchivePath = dynamicZipPath;
       resolvedExtractDir = dynamicExtractDir;
     } else if (row.storage_backend === 'supabase' && row.storage_object_path) {
-      const buf = await downloadZipFromSupabaseStorage(row.storage_object_path);
       if (!fs.existsSync(dynamicRoot)) {
         fs.mkdirSync(dynamicRoot, { recursive: true, mode: 0o750 });
       }
-      fs.writeFileSync(dynamicZipPath, buf, { mode: 0o640 });
+      await downloadZipToFileFromSupabaseStorage(row.storage_object_path, dynamicZipPath);
       if (fs.existsSync(dynamicExtractDir)) {
         fs.rmSync(dynamicExtractDir, { recursive: true, force: true });
       }

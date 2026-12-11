@@ -1,4 +1,6 @@
-import fs from 'node:fs';
+import fs, { createWriteStream } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { isLocalFallbackAllowed, isSupabaseStorageConfigured } from '../db/database.ts';
 
@@ -74,6 +76,70 @@ function getSupabaseClient(): SupabaseClient {
   });
   cachedClientConfigKey = configKey;
   return supabaseClient;
+}
+
+export async function createSignedZipUpload(params: {
+  workspaceId: string;
+  projectId: string;
+  fileId: string;
+}): Promise<{ endpoint: string; token: string; objectPath: string; bucket: string }> {
+  if (!isSupabaseStorageConfigured()) {
+    throw new Error('Supabase Storage is required for direct archive uploads.');
+  }
+
+  const bucket = getBucketName();
+  const objectPath = params.workspaceId + '/' + params.projectId + '/' + params.fileId + '/source.zip';
+  const { data, error } = await getSupabaseClient()
+    .storage.from(bucket)
+    .createSignedUploadUrl(objectPath, { upsert: false });
+
+  if (error || !data?.token) {
+    throw new Error('Could not create a secure archive upload URL: ' + (error?.message || 'missing upload token'));
+  }
+
+  const baseUrl = new URL(normalizeSupabaseUrl(process.env.SUPABASE_URL || ''));
+  const directHost = baseUrl.hostname.endsWith('.supabase.co')
+    ? 'https://' + baseUrl.hostname.replace(/\.supabase\.co$/i, '.storage.supabase.co')
+    : baseUrl.origin;
+
+  return {
+    endpoint: directHost + '/storage/v1/upload/resumable',
+    token: data.token,
+    objectPath,
+    bucket,
+  };
+}
+
+export async function downloadZipToFileFromSupabaseStorage(objectPath: string, destinationPath: string): Promise<void> {
+  const bucket = getBucketName();
+  const { data, error } = await getSupabaseClient().storage.from(bucket).createSignedUrl(objectPath, 120);
+  if (error || !data?.signedUrl) {
+    throw new Error('Supabase Storage download authorization failed: ' + (error?.message || 'missing signed URL'));
+  }
+
+  const signedUrl = new URL(data.signedUrl, normalizeSupabaseUrl(process.env.SUPABASE_URL || '')).toString();
+  const response = await fetch(signedUrl);
+  if (!response.ok || !response.body) {
+    throw new Error('Supabase Storage download failed with HTTP ' + response.status + '.');
+  }
+
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),
+      createWriteStream(destinationPath, { flags: 'wx', mode: 0o640 })
+    );
+  } catch (error) {
+    if (fs.existsSync(destinationPath)) fs.rmSync(destinationPath, { force: true });
+    throw error;
+  }
+}
+
+export async function deleteZipFromSupabaseStorage(objectPath: string): Promise<void> {
+  if (!isSupabaseStorageConfigured()) return;
+  const { error } = await getSupabaseClient().storage.from(getBucketName()).remove([objectPath]);
+  if (error) {
+    throw new Error('Supabase Storage cleanup failed: ' + error.message);
+  }
 }
 
 export async function verifySupabaseStorageConnection(): Promise<void> {

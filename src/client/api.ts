@@ -110,6 +110,139 @@ export interface OverviewResponse {
   }>;
 }
 
+async function uploadProjectZipViaApi(
+  projectId: string,
+  file: File,
+  onProgress: (pct: number) => void
+): Promise<{ file: ProjectFileDTO }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/v1/uploads/projects/${encodeURIComponent(projectId)}/zip`);
+    if (memoryToken) xhr.setRequestHeader('Authorization', `Bearer ${memoryToken}`);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) onProgress(Math.round((ev.loaded / ev.total) * 100));
+    };
+    xhr.onload = () => {
+      let parsed: { file?: ProjectFileDTO; error?: { message?: string } } = {};
+      try {
+        parsed = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        // Ignore malformed error bodies and show the HTTP status.
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && parsed.file) {
+        resolve({ file: parsed.file });
+      } else {
+        reject(new Error(parsed.error?.message || `Upload failed with status ${xhr.status}`));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Network error during archive upload.'));
+    const form = new FormData();
+    form.append('archive', file);
+    xhr.send(form);
+  });
+}
+
+function encodeTusMetadata(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (let index = 0; index < bytes.length; index += 1) {
+    binary += String.fromCharCode(bytes[index]);
+  }
+  return btoa(binary);
+}
+
+export async function uploadZipWithTus(
+  upload: { endpoint: string; token: string; bucket: string; objectPath: string },
+  file: File,
+  onProgress: (pct: number) => void
+): Promise<void> {
+  const metadata = [
+    ['bucketName', upload.bucket],
+    ['objectName', upload.objectPath],
+    ['contentType', 'application/zip'],
+  ]
+    .map(([key, value]) => `${key} ${encodeTusMetadata(value)}`)
+    .join(',');
+
+  const createResponse = await fetch(upload.endpoint, {
+    method: 'POST',
+    headers: {
+      'Tus-Resumable': '1.0.0',
+      'Upload-Length': String(file.size),
+      'Upload-Metadata': metadata,
+      'x-signature': upload.token,
+    },
+  });
+
+  if (!createResponse.ok) {
+    const details = (await createResponse.text()).slice(0, 500);
+    throw new Error(`Storage could not start the resumable upload (HTTP ${createResponse.status}). ${details}`);
+  }
+
+  const location = createResponse.headers.get('Location');
+  if (!location) {
+    throw new Error('Storage did not expose the resumable upload URL. Check Supabase Storage CORS settings.');
+  }
+
+  const uploadUrl = new URL(location, upload.endpoint).toString();
+  const chunkSize = 6 * 1024 * 1024;
+  let offset = 0;
+
+  while (offset < file.size) {
+    const chunk = file.slice(offset, Math.min(offset + chunkSize, file.size));
+    let attempts = 0;
+    let completed = false;
+
+    while (!completed) {
+      try {
+        const response = await fetch(uploadUrl, {
+          method: 'PATCH',
+          headers: {
+            'Tus-Resumable': '1.0.0',
+            'Upload-Offset': String(offset),
+            'Content-Type': 'application/offset+octet-stream',
+            'x-signature': upload.token,
+          },
+          body: chunk,
+        });
+
+        if (response.status === 409) {
+          const head = await fetch(uploadUrl, {
+            method: 'HEAD',
+            headers: { 'Tus-Resumable': '1.0.0', 'x-signature': upload.token },
+          });
+          if (!head.ok) throw new Error(`Could not resume upload (HTTP ${head.status}).`);
+          const serverOffset = Number(head.headers.get('Upload-Offset'));
+          if (!Number.isFinite(serverOffset) || serverOffset < offset || serverOffset > file.size) {
+            throw new Error('Storage returned an invalid upload offset.');
+          }
+          offset = serverOffset;
+          completed = true;
+          continue;
+        }
+
+        if (!response.ok) {
+          const details = (await response.text()).slice(0, 500);
+          throw new Error(`Upload chunk failed (HTTP ${response.status}). ${details}`);
+        }
+
+        const nextOffset = Number(response.headers.get('Upload-Offset'));
+        if (!Number.isFinite(nextOffset) || nextOffset <= offset || nextOffset > file.size) {
+          throw new Error('Storage returned an invalid upload offset.');
+        }
+        offset = nextOffset;
+        completed = true;
+      } catch (error) {
+        attempts += 1;
+        if (attempts >= 3) throw error;
+        await new Promise((resolve) => window.setTimeout(resolve, attempts * 1000));
+      }
+    }
+
+    onProgress(Math.min(99, Math.round((offset / file.size) * 100)));
+  }
+}
+
 export const api = {
   health() {
     return request<{ status: string; service: string; timestamp: string; runtimeStatus: RuntimeStatusDTO }>('/health');
@@ -152,15 +285,6 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  loadDemoData() {
-    return request<{ projectId: string; assessmentId: string; findingsCount: number }>('/workspaces/demo/load', {
-      method: 'POST',
-    });
-  },
-  clearDemoData() {
-    return request<{ deletedProjects: number }>('/workspaces/demo/clear', { method: 'DELETE' });
-  },
-
   // Overview
   getOverview() {
     return request<OverviewResponse>('/dashboard/overview');
@@ -216,36 +340,38 @@ export const api = {
     return request<{ success: boolean }>(`/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
-  uploadProjectZip(projectId: string, file: File, onProgress: (pct: number) => void): Promise<{ file: ProjectFileDTO }> {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', `/api/v1/uploads/projects/${encodeURIComponent(projectId)}/zip`);
-      if (memoryToken) {
-        xhr.setRequestHeader('Authorization', `Bearer ${memoryToken}`);
-      }
-      xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable) {
-          onProgress(Math.round((ev.loaded / ev.total) * 100));
-        }
-      };
-      xhr.onload = () => {
-        let parsed: { file?: ProjectFileDTO; error?: { message?: string } } = {};
-        try {
-          parsed = JSON.parse(xhr.responseText || '{}');
-        } catch {
-          // ignore
-        }
-        if (xhr.status >= 200 && xhr.status < 300 && parsed.file) {
-          resolve({ file: parsed.file });
-        } else {
-          reject(new Error(parsed.error?.message || `Upload failed with status ${xhr.status}`));
-        }
-      };
-      xhr.onerror = () => reject(new Error('Network error during archive upload.'));
-      const form = new FormData();
-      form.append('archive', file);
-      xhr.send(form);
+  async uploadProjectZip(
+    projectId: string,
+    file: File,
+    onProgress: (pct: number) => void
+  ): Promise<{ file: ProjectFileDTO }> {
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      throw new Error('Only .zip source archives are supported.');
+    }
+    if (file.size <= 0) {
+      throw new Error('The selected ZIP archive is empty.');
+    }
+
+    const route = `/uploads/projects/${encodeURIComponent(projectId)}/zip`;
+    const upload = await request<
+      | { mode: 'server' }
+      | { mode: 'supabase_tus'; fileId: string; endpoint: string; token: string; bucket: string; objectPath: string }
+    >(`${route}/sign`, {
+      method: 'POST',
+      body: JSON.stringify({ originalFilename: file.name }),
     });
+
+    if (upload.mode === 'server') {
+      return uploadProjectZipViaApi(projectId, file, onProgress);
+    }
+
+    await uploadZipWithTus(upload, file, onProgress);
+    const completed = await request<{ file: ProjectFileDTO }>(`${route}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({ fileId: upload.fileId }),
+    });
+    onProgress(100);
+    return completed;
   },
 
   // Scanners

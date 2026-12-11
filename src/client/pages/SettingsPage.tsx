@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
-import { ConfirmModal } from '../components/UiPrimitives';
 import type { RuntimeStatusDTO, UserDTO, WorkspaceDTO } from '../../shared/types';
 
 export function SettingsPage({
@@ -20,8 +19,6 @@ export function SettingsPage({
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusDTO | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingWs, setSavingWs] = useState(false);
-  const [demoLoading, setDemoLoading] = useState(false);
-  const [clearOpen, setClearOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -58,38 +55,6 @@ export function SettingsPage({
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Unable to update workspace.' });
     } finally {
       setSavingWs(false);
-    }
-  };
-
-  const handleLoadDemo = async () => {
-    setDemoLoading(true);
-    setFeedback(null);
-    try {
-      const res = await api.loadDemoData();
-      setFeedback({
-        type: 'success',
-        text: `Loaded labeled Demo Dataset (${res.findingsCount} sample findings). Demo records are clearly tagged and never mixed into real scan claims.`,
-      });
-    } catch (err) {
-      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load demo data.' });
-    } finally {
-      setDemoLoading(false);
-    }
-  };
-
-  const handleClearDemo = async () => {
-    setDemoLoading(true);
-    try {
-      const res = await api.clearDemoData();
-      setClearOpen(false);
-      setFeedback({
-        type: 'success',
-        text: `Cleared ${res.deletedProjects} demo project(s) and associated sample records.`,
-      });
-    } catch (err) {
-      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to clear demo data.' });
-    } finally {
-      setDemoLoading(false);
     }
   };
 
@@ -219,42 +184,6 @@ export function SettingsPage({
         </div>
       </form>
 
-      {/* Demo Data Management */}
-      <div className="rounded-lg border border-slate-800 bg-[#0F1623] p-6 space-y-3">
-        <h3 className="text-sm font-semibold text-white">Demo Mode Dataset</h3>
-        <p className="text-xs text-slate-400 leading-relaxed">
-          Optional sample records for evaluating triage, comparison, and report generation. All demo items are explicitly marked <span className="font-mono text-amber-400">[DEMO]</span> and can be purged cleanly at any time.
-        </p>
-        <div className="flex flex-wrap gap-3 pt-1">
-          <button
-            type="button"
-            disabled={demoLoading}
-            onClick={handleLoadDemo}
-            className="px-4 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800"
-          >
-            Load Labeled Demo Data
-          </button>
-          <button
-            type="button"
-            disabled={demoLoading}
-            onClick={() => setClearOpen(true)}
-            className="px-4 py-2 text-xs font-medium rounded-md border border-rose-500/40 text-rose-300 hover:bg-rose-500/10"
-          >
-            Clear Demo Data
-          </button>
-        </div>
-      </div>
-
-      <ConfirmModal
-        open={clearOpen}
-        title="Clear Demo Data"
-        message="This will remove all demo-labeled projects, assessments, findings, and reports from your workspace while preserving your real assessments."
-        confirmLabel="Clear Demo Data"
-        destructive
-        loading={demoLoading}
-        onConfirm={handleClearDemo}
-        onCancel={() => setClearOpen(false)}
-      />
     </div>
   );
 }
