@@ -8,6 +8,7 @@ import type {
   ProjectDTO,
   ScannerInfoDTO,
   TestingCategory,
+  WorkspaceDTO,
 } from '../../shared/types';
 
 function modeLabel(mode: string): string {
@@ -19,9 +20,11 @@ function modeLabel(mode: string): string {
 
 export function ScansPage({
   preselectedProjectId,
+  workspaceRole,
   onViewFindingsForAssessment,
 }: {
   preselectedProjectId?: string | null;
+  workspaceRole: WorkspaceDTO['role'];
   onViewFindingsForAssessment: (assessmentId: string) => void;
 }) {
   const [tab, setTab] = useState<'assessments' | 'compare'>('assessments');
@@ -300,7 +303,7 @@ export function ScansPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {tab === 'assessments' && assessments.some((a) => a.status !== 'queued' && a.status !== 'running') && (
+          {tab === 'assessments' && (workspaceRole === 'owner' || workspaceRole === 'admin') && assessments.some((a) => a.status !== 'queued' && a.status !== 'running') && (
             <button
               type="button"
               onClick={() => void handleClearHistory()}

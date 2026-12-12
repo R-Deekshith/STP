@@ -865,12 +865,18 @@ export async function deleteAssessment(auth: AuthContext, assessmentId: string):
     throw new Error('Cancel or wait for the assessment to finish before deleting it.');
   }
   const deletedAt = new Date().toISOString();
-  await db.run(
-    'UPDATE assessments SET deleted_at = ? WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL',
+  const result = await db.run(
+    `UPDATE assessments
+     SET deleted_at = ?
+     WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL
+       AND status NOT IN ('queued', 'running')`,
     deletedAt,
     auth.workspace.id,
     assessmentId
   );
+  if (result.changes !== 1) {
+    throw new Error('Assessment is active or has already been deleted. Cancel or wait for it to finish before deleting it.');
+  }
   void logActivity({
     workspaceId: auth.workspace.id,
     userId: auth.user.id,

@@ -331,6 +331,7 @@ export default function App() {
           {section === 'scans' && (
             <ScansPage
               preselectedProjectId={selectedProjectId}
+              workspaceRole={workspace.role}
               onViewFindingsForAssessment={(asmtId) => {
                 setFindingsFilter({ assessmentId: asmtId });
                 setSection('findings');
