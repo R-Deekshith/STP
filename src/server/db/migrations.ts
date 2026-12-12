@@ -346,6 +346,7 @@ export async function runMigrations(): Promise<void> {
   await ensureColumn('scanner_registry', 'supported_inputs_json', "TEXT NOT NULL DEFAULT '[]'");
   await ensureColumn('scanner_registry', 'pricing_quota_notes', "TEXT NOT NULL DEFAULT ''");
   await ensureColumn('assessments', 'execution_mode', "TEXT NOT NULL DEFAULT 'active_scan'");
+  await ensureColumn('assessments', 'deleted_at', 'TEXT');
   await ensureColumn('assessment_scanners', 'remote_scan_id', 'TEXT');
   await ensureColumn('findings', 'epss_score', db.dialect === 'postgres' ? 'DOUBLE PRECISION' : 'REAL');
   await ensureColumn('findings', 'epss_percentile', db.dialect === 'postgres' ? 'DOUBLE PRECISION' : 'REAL');
