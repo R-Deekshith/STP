@@ -195,7 +195,7 @@ export async function listAssessments(workspaceId: string, projectId?: string): 
 
 export async function getAssessmentById(workspaceId: string, assessmentId: string): Promise<AssessmentDTO | null> {
   const db = getDb();
-  const row = await db.get<{ status: AssessmentStatus }>(
+  const row = await db.get<{ status: AssessmentStatus; deleted_at: string | null }>(
     'SELECT status, deleted_at FROM assessments WHERE workspace_id = ? AND id = ?',
     workspaceId,
     assessmentId
