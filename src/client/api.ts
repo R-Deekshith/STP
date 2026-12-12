@@ -409,6 +409,12 @@ export const api = {
   cancelAssessment(id: string) {
     return request<{ assessment: AssessmentDTO }>(`/assessments/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
   },
+  deleteAssessment(id: string) {
+    return request<{ success: boolean; dataRetained: boolean }>(`/assessments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  clearAssessmentHistory() {
+    return request<{ success: boolean; deletedCount: number; activeCount: number; dataRetained: boolean }>('/assessments', { method: 'DELETE' });
+  },
   compareAssessments(baselineId: string, currentId: string) {
     return request<{
       comparison: {
