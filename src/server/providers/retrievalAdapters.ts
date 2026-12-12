@@ -341,7 +341,7 @@ export const stackhawkAdapter: ProviderAdapter = {
   authMethod: 'API Key exchanged for 30-min JWT (X-ApiKey header)',
   requiresToken: true,
   supportedInputs: ['StackHawk Organization ID (from completed HawkScan CI/CLI runs)'],
-  pricingQuotaNotes: 'StackHawk API access requires Pro or Enterprise plan. JWT expires every 30 minutes.',
+  pricingQuotaNotes: 'StackHawk requires an API-enabled organization plan and support enablement for API access; availability is not established for the free tier. JWT expires every 30 minutes.',
   supportedProjectTypes: ['Web Application', 'API'],
   supportedOutputFormats: ['StackHawk JSON'],
   documentationUrl: 'https://docs.stackhawk.com/apidocs.html',

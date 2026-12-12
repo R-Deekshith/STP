@@ -245,12 +245,13 @@ export function ScannerCenterPage({ onRunAssessment }: { onRunAssessment: () => 
                       <div className="flex items-center gap-3 pt-1">
                         <button
                           type="button"
+                          disabled={s.status === 'Plan restricted'}
                           onClick={() => {
                             setConfigScanner(s);
                             setConfigText(JSON.stringify(s.configuration || {}, null, 2));
                             setConfigError(null);
                           }}
-                          className="inline-flex items-center gap-1.5 text-cyan-400 hover:text-cyan-300 font-medium"
+                          className="inline-flex items-center gap-1.5 text-cyan-400 hover:text-cyan-300 font-medium disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Settings2 className="w-3.5 h-3.5" />
                           <span>Configure Options</span>

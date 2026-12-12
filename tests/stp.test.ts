@@ -596,6 +596,68 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
   });
 
+  it('enforces free-only provider policy server-side without saving paid-tier credentials', async () => {
+    const previousMode = process.env.STP_FREE_ONLY_MODE;
+    process.env.STP_FREE_ONLY_MODE = 'true';
+    try {
+      const integrations = await apiJson('/integrations', { token: tokenA });
+      assert.equal(integrations.status, 200);
+      const items = integrations.json.items as Array<{ provider: string; status: string; statusLabel?: string; errorMessage?: string | null }>;
+      for (const provider of ['aikido', 'beaglesecurity', 'semgrep', 'stackhawk']) {
+        const item = items.find((entry) => entry.provider === provider);
+        assert.ok(item, `Expected ${provider} integration to remain visible`);
+        assert.equal(item.status, 'Plan restricted');
+        assert.equal(item.statusLabel, 'Plan restricted');
+        assert.match(item.errorMessage || '', /free-only policy/i);
+      }
+
+      const blockedConnect = await apiJson('/integrations/aikido/connect', {
+        method: 'POST',
+        token: tokenA,
+        body: { token: 'must-not-be-stored', config: {} },
+      });
+      assert.equal(blockedConnect.status, 400);
+      assert.match(JSON.stringify(blockedConnect.json), /free-only policy/i);
+
+      const blockedSync = await apiJson('/integrations/semgrep/sync', {
+        method: 'POST',
+        token: tokenA,
+        body: { projectId: projectAId },
+      });
+      assert.equal(blockedSync.status, 400);
+      assert.match(JSON.stringify(blockedSync.json), /free-only policy/i);
+
+      const blockedConfig = await apiJson('/scanners/aikido/config', {
+        method: 'PUT',
+        token: tokenA,
+        body: { configuration: { domainId: 'should-not-be-saved' } },
+      });
+      assert.equal(blockedConfig.status, 400);
+      assert.match(JSON.stringify(blockedConfig.json), /free-only policy/i);
+
+      const connectable = items.find((entry) => entry.provider === 'github');
+      assert.equal(connectable?.status, 'Authentication failed');
+      assert.equal(connectable && 'hasCredentials' in connectable ? Boolean(connectable.hasCredentials) : false, false);
+
+      const blockedAssessment = await apiJson('/assessments', {
+        method: 'POST',
+        token: tokenA,
+        body: {
+          projectId: projectAId,
+          name: 'Free-only policy check',
+          categories: ['SAST'],
+          scannerIds: ['aikido'],
+          authorizationConfirmed: true,
+        },
+      });
+      assert.equal(blockedAssessment.status, 400);
+      assert.match(JSON.stringify(blockedAssessment.json), /free-only policy/i);
+    } finally {
+      if (previousMode === undefined) delete process.env.STP_FREE_ONLY_MODE;
+      else process.env.STP_FREE_ONLY_MODE = previousMode;
+    }
+  });
+
   it('marks EPSS, CISA KEV, and OSV as skipped when their required project inputs are absent', async () => {
     const emptySourceDir = fs.mkdtempSync(path.join(tempDir, 'empty-source-'));
     const context = {
@@ -940,9 +1002,9 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     assert.equal(batches.length, 2, 'Two 750KB docs must split across 2 batches to stay under GitGuardian 2MB limit');
   });
 
-  it('accurately documents free-plan limits, maps all 7 lifecycle statuses, and redacts JWT/Header secrets', () => {
-    assert.match(probelyAdapter.pricingQuotaNotes, /5 targets/i);
-    assert.match(probelyAdapter.pricingQuotaNotes, /Lightning Scans/i);
+  it('accurately documents free-plan limits, maps all 8 lifecycle statuses, and redacts JWT/Header secrets', () => {
+    assert.match(probelyAdapter.pricingQuotaNotes, /5 scan hours\/month/i);
+    assert.match(probelyAdapter.pricingQuotaNotes, /full API access/i);
     assert.match(aquilaxAdapter.pricingQuotaNotes, /Secrets, PII, Compliance & Code Quality/i);
     assert.match(aquilaxAdapter.pricingQuotaNotes, /Premium/i);
     assert.match(aquilaxAdapter.pricingQuotaNotes, /Ultimate/i);
@@ -951,6 +1013,7 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
 
     // Verify all 7 lifecycle statuses
     assert.equal(resolveConnectionStatusLabel('Not configured', null), 'Not Connected');
+    assert.equal(resolveConnectionStatusLabel('Plan restricted', null), 'Plan restricted');
     assert.equal(resolveConnectionStatusLabel('Connected', null), 'Connected');
     setProviderExecutionPhase('ws1', 'a1', 'probely', 'Scan Submitted');
     assert.equal(resolveAssessmentScannerStatusLabel('running', 'Scan Submitted'), 'Scan Submitted');

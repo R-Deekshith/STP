@@ -217,8 +217,9 @@ export function IntegrationsPage() {
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
                 <button
                   type="button"
+                  disabled={intItem.status === 'Plan restricted'}
                   onClick={() => openConfigModal(intItem)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 text-slate-200 hover:bg-slate-800"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                   <span>{intItem.hasCredentials ? 'Configure / Test' : 'Connect'}</span>

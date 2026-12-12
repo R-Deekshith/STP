@@ -1,7 +1,9 @@
 import { getDb, withTransaction } from '../db/database.ts';
 import {
   AUTHENTICATED_INTEGRATION_IDS,
+  getFreeTierRestrictionMessage,
   getProviderAdapter,
+  isProviderRestrictedByFreeTier,
   syncProviderRegistryTable,
 } from '../providers/registry.ts';
 import { decryptSecret, encryptSecret, generateId, redactSensitiveText } from '../security/crypto.ts';
@@ -53,6 +55,8 @@ export async function listIntegrations(workspaceId: string): Promise<Integration
     const adapter = getProviderAdapter(providerId)!;
     const capabilityMode = adapter.capabilityMode === 'active_scan' ? 'active_scan' : 'finding_retrieval';
     const row = byProvider.get(providerId);
+    const freeTierRestricted = isProviderRestrictedByFreeTier(providerId);
+    const restrictionMessage = freeTierRestricted ? getFreeTierRestrictionMessage(adapter.name) : null;
 
     if (!row) {
       return {
@@ -65,14 +69,14 @@ export async function listIntegrations(workspaceId: string): Promise<Integration
         supportedInputs: adapter.supportedInputs,
         pricingQuotaNotes: adapter.pricingQuotaNotes,
         documentationUrl: adapter.documentationUrl,
-        status: 'Not configured',
-        statusLabel: 'Not Connected',
+        status: freeTierRestricted ? 'Plan restricted' : 'Not configured',
+        statusLabel: freeTierRestricted ? 'Plan restricted' : 'Not Connected',
         config: {},
         hasCredentials: false,
         lastValidatedAt: null,
         lastSyncAt: null,
         lastImportedCount: 0,
-        errorMessage: null,
+        errorMessage: restrictionMessage,
         createdAt: now,
         updatedAt: now,
       };
@@ -89,8 +93,8 @@ export async function listIntegrations(workspaceId: string): Promise<Integration
       supportedInputs: adapter.supportedInputs,
       pricingQuotaNotes: adapter.pricingQuotaNotes,
       documentationUrl: adapter.documentationUrl,
-      status: mappedStatus,
-      statusLabel: resolveConnectionStatusLabel(
+      status: freeTierRestricted ? 'Plan restricted' : mappedStatus,
+      statusLabel: freeTierRestricted ? 'Plan restricted' : resolveConnectionStatusLabel(
         mappedStatus,
         getWorkspaceProviderExecutionPhase(workspaceId, row.provider)
       ),
@@ -99,7 +103,7 @@ export async function listIntegrations(workspaceId: string): Promise<Integration
       lastValidatedAt: row.last_validated_at,
       lastSyncAt: row.last_sync_at,
       lastImportedCount: Number(row.last_imported_count ?? 0),
-      errorMessage: row.error_message,
+      errorMessage: restrictionMessage || row.error_message,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -116,6 +120,7 @@ export async function configureAndValidateIntegration(
   }
   const adapter = getProviderAdapter(provider);
   if (!adapter) throw new Error(`Unsupported provider "${provider}".`);
+  if (isProviderRestrictedByFreeTier(provider)) throw new Error(getFreeTierRestrictionMessage(adapter.name));
 
   await syncProviderRegistryTable();
   const db = getDb();
@@ -233,6 +238,7 @@ export async function syncIntegrationFindings(
   }
   const adapter = getProviderAdapter(provider);
   if (!adapter) throw new Error(`Unsupported provider "${provider}".`);
+  if (isProviderRestrictedByFreeTier(provider)) throw new Error(getFreeTierRestrictionMessage(adapter.name));
 
   await syncProviderRegistryTable();
   const db = getDb();
