@@ -99,7 +99,7 @@ export async function listAssessments(workspaceId: string, projectId?: string): 
         `SELECT a.*, p.name as project_name
          FROM assessments a
          JOIN projects p ON p.id = a.project_id
-         WHERE a.workspace_id = ? AND a.project_id = ?
+         WHERE a.workspace_id = ? AND a.project_id = ? AND a.deleted_at IS NULL
          ORDER BY a.created_at DESC`,
         workspaceId,
         projectId
@@ -127,7 +127,7 @@ export async function listAssessments(workspaceId: string, projectId?: string): 
         `SELECT a.*, p.name as project_name
          FROM assessments a
          JOIN projects p ON p.id = a.project_id
-         WHERE a.workspace_id = ?
+         WHERE a.workspace_id = ? AND a.deleted_at IS NULL
          ORDER BY a.created_at DESC`,
         workspaceId
       );
@@ -196,11 +196,12 @@ export async function listAssessments(workspaceId: string, projectId?: string): 
 export async function getAssessmentById(workspaceId: string, assessmentId: string): Promise<AssessmentDTO | null> {
   const db = getDb();
   const row = await db.get<{ status: AssessmentStatus }>(
-    'SELECT status FROM assessments WHERE workspace_id = ? AND id = ?',
+    'SELECT status, deleted_at FROM assessments WHERE workspace_id = ? AND id = ?',
     workspaceId,
     assessmentId
   );
-  if (row?.status === 'running' && !activeControllers.has(assessmentId)) {
+  if (!row || row.deleted_at) return null;
+  if (row.status === 'running' && !activeControllers.has(assessmentId)) {
     await syncRunningRemoteScans(workspaceId, assessmentId);
   }
   const all = await listAssessments(workspaceId);
@@ -849,6 +850,63 @@ async function runAssessmentJob(params: {
   });
 
   await emitAssessmentUpdate(params.workspaceId, params.assessmentId);
+}
+
+
+export async function deleteAssessment(auth: AuthContext, assessmentId: string): Promise<void> {
+  const db = getDb();
+  const existing = await db.get<{ status: AssessmentStatus; deleted_at: string | null }>(
+    'SELECT status, deleted_at FROM assessments WHERE workspace_id = ? AND id = ?',
+    auth.workspace.id,
+    assessmentId
+  );
+  if (!existing || existing.deleted_at) throw new Error('Assessment not found.');
+  if (existing.status === 'queued' || existing.status === 'running') {
+    throw new Error('Cancel or wait for the assessment to finish before deleting it.');
+  }
+  const deletedAt = new Date().toISOString();
+  await db.run(
+    'UPDATE assessments SET deleted_at = ? WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL',
+    deletedAt,
+    auth.workspace.id,
+    assessmentId
+  );
+  void logActivity({
+    workspaceId: auth.workspace.id,
+    userId: auth.user.id,
+    userName: auth.user.name,
+    action: 'assessment.delete',
+    resourceType: 'assessment',
+    resourceId: assessmentId,
+    result: 'success',
+    metadata: { dataRetained: true },
+  });
+}
+
+export async function clearAssessmentHistory(auth: AuthContext): Promise<{ deletedCount: number; activeCount: number }> {
+  const db = getDb();
+  const active = await db.get<{ cnt: number | string }>(
+    "SELECT COUNT(*) AS cnt FROM assessments WHERE workspace_id = ? AND deleted_at IS NULL AND status IN ('queued', 'running')",
+    auth.workspace.id
+  );
+  const result = await db.run(
+    "UPDATE assessments SET deleted_at = ? WHERE workspace_id = ? AND deleted_at IS NULL AND status NOT IN ('queued', 'running')",
+    new Date().toISOString(),
+    auth.workspace.id
+  );
+  const deletedCount = Number(result.changes ?? 0);
+  const activeCount = Number(active?.cnt ?? 0);
+  void logActivity({
+    workspaceId: auth.workspace.id,
+    userId: auth.user.id,
+    userName: auth.user.name,
+    action: 'assessment.history.clear',
+    resourceType: 'assessment_history',
+    resourceId: auth.workspace.id,
+    result: 'success',
+    metadata: { deletedCount, activeCount, dataRetained: true },
+  });
+  return { deletedCount, activeCount };
 }
 
 export async function cancelAssessment(auth: AuthContext, assessmentId: string): Promise<AssessmentDTO> {
