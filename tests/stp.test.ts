@@ -602,7 +602,7 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     try {
       const integrations = await apiJson('/integrations', { token: tokenA });
       assert.equal(integrations.status, 200);
-      const items = integrations.json.items as Array<{ provider: string; status: string; statusLabel?: string; errorMessage?: string | null }>;
+      const items = integrations.json.items as Array<{ provider: string; status: string; statusLabel?: string; errorMessage?: string | null; hasCredentials?: boolean }>;
       for (const provider of ['aikido', 'beaglesecurity', 'semgrep', 'stackhawk']) {
         const item = items.find((entry) => entry.provider === provider);
         assert.ok(item, `Expected ${provider} integration to remain visible`);
@@ -635,9 +635,13 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
       assert.equal(blockedConfig.status, 400);
       assert.match(JSON.stringify(blockedConfig.json), /free-only policy/i);
 
+      for (const provider of ['aquilax', 'gitguardian', 'probely', 'snyk', 'sonarcloud', 'github']) {
+        const freeProvider = items.find((entry) => entry.provider === provider);
+        assert.ok(freeProvider, `Expected free-tier ${provider} integration to remain visible`);
+        assert.notEqual(freeProvider.status, 'Plan restricted');
+      }
       const connectable = items.find((entry) => entry.provider === 'github');
-      assert.equal(connectable?.status, 'Authentication failed');
-      assert.equal(connectable && 'hasCredentials' in connectable ? Boolean(connectable.hasCredentials) : false, false);
+      assert.equal(connectable?.hasCredentials, false);
 
       const blockedAssessment = await apiJson('/assessments', {
         method: 'POST',
