@@ -18,7 +18,9 @@ import {
   assessmentEvents,
   cancelAssessment,
   compareAssessments,
+  clearAssessmentHistory,
   createAndQueueAssessment,
+  deleteAssessment,
   getAssessmentById,
   listAssessments,
 } from '../services/assessmentService.ts';
@@ -704,6 +706,36 @@ export function createApiRouter(): express.Router {
         res.status(202).json({ assessment });
       } catch (err) {
         sendError(res, 400, 'ASSESSMENT_START_ERROR', err instanceof Error ? err.message : 'Failed to start assessment.');
+      }
+    })
+  );
+
+
+  router.delete(
+    '/assessments',
+    requireAuth,
+    requireRole('owner', 'admin'),
+    asyncHandler(async (req, res) => {
+      try {
+        const result = await clearAssessmentHistory(req.auth!);
+        res.json({ success: true, ...result, dataRetained: true });
+      } catch (err) {
+        sendError(res, 400, 'ASSESSMENT_HISTORY_CLEAR_ERROR', err instanceof Error ? err.message : 'Unable to clear assessment history.');
+      }
+    })
+  );
+
+  router.delete(
+    '/assessments/:id',
+    requireAuth,
+    requireRole('owner', 'admin', 'analyst'),
+    asyncHandler(async (req, res) => {
+      try {
+        await deleteAssessment(req.auth!, String(req.params.id));
+        res.json({ success: true, dataRetained: true });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to delete assessment.';
+        sendError(res, message === 'Assessment not found.' ? 404 : 400, 'ASSESSMENT_DELETE_ERROR', message);
       }
     })
   );
