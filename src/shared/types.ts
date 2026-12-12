@@ -32,6 +32,7 @@ export type ScannerStatus =
 
 export type ProviderLifecycleStatus =
   | 'Not Connected'
+  | 'Plan restricted'
   | 'Connected'
   | 'Scan Submitted'
   | 'Running'

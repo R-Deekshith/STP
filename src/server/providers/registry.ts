@@ -67,6 +67,27 @@ const ADAPTER_MAP = new Map<ProviderId, ProviderAdapter>(
   ALL_PROVIDER_ADAPTERS.map((a) => [a.id, a])
 );
 
+// These provider APIs are not available on their documented free tiers.
+// In free-only deployments, block them server-side rather than relying on UI hints.
+const FREE_TIER_RESTRICTED_PROVIDER_IDS = new Set<IntegrationProvider>([
+  'aikido',
+  'beaglesecurity',
+  'semgrep',
+  'stackhawk',
+]);
+
+export function isFreeOnlyMode(): boolean {
+  return process.env.STP_FREE_ONLY_MODE === 'true';
+}
+
+export function isProviderRestrictedByFreeTier(providerId: string): boolean {
+  return isFreeOnlyMode() && FREE_TIER_RESTRICTED_PROVIDER_IDS.has(providerId as IntegrationProvider);
+}
+
+export function getFreeTierRestrictionMessage(providerName: string): string {
+  return `The ${providerName} integration is disabled by STP's free-only policy because its required API capability is not included in the free tier. No paid provider plan will be used.`;
+}
+
 export function getProviderAdapter(id: string): ProviderAdapter | undefined {
   return ADAPTER_MAP.get(id as ProviderId);
 }
@@ -142,7 +163,11 @@ export async function refreshProviderStatus(workspaceId: string, providerId: str
   let errorDetails: string | null = null;
   const now = new Date().toISOString();
 
-  if (adapter.requiresToken) {
+  if (isProviderRestrictedByFreeTier(providerId)) {
+    status = 'Plan restricted';
+    connected = false;
+    errorDetails = getFreeTierRestrictionMessage(adapter.name);
+  } else if (adapter.requiresToken) {
     const intRow = await db.get<{
       status: string;
       encrypted_token: string | null;
@@ -273,7 +298,7 @@ export async function listWorkspaceProviders(workspaceId: string, forceRefresh =
   const results: ScannerInfoDTO[] = [];
   for (const adapter of ALL_PROVIDER_ADAPTERS) {
     const existing = existingMap.get(adapter.id);
-    if (forceRefresh || !existing || !existing.last_checked_at) {
+    if (isProviderRestrictedByFreeTier(adapter.id) || forceRefresh || !existing || !existing.last_checked_at) {
       results.push(await refreshProviderStatus(workspaceId, adapter.id));
     } else {
       results.push({
@@ -319,6 +344,9 @@ export async function updateProviderConfig(
   const adapter = getProviderAdapter(providerId);
   if (!adapter) {
     throw new Error(`Unknown provider "${providerId}".`);
+  }
+  if (isProviderRestrictedByFreeTier(providerId)) {
+    throw new Error(getFreeTierRestrictionMessage(adapter.name));
   }
 
   const db = getDb();

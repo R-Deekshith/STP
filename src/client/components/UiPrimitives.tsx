@@ -50,7 +50,7 @@ export function ScannerStatusText({ status }: { status: ScannerStatus | string }
   const positive = status === 'Available' || status === 'Connected' || status === 'Installed' || status === 'Completed';
   const active = status === 'Scan Submitted' || status === 'Running';
   const partial = status === 'Completed with Errors';
-  const warn = status === 'Not installed' || status === 'Not configured' || status === 'Not Connected' || status === 'Disconnected' || status === 'Skipped';
+  const warn = status === 'Not installed' || status === 'Not configured' || status === 'Not Connected' || status === 'Disconnected' || status === 'Skipped' || status === 'Plan restricted';
   const color = positive
     ? 'text-teal-400'
     : active

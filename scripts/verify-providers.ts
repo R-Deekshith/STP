@@ -5,7 +5,11 @@ import {
   getRuntimeStatus,
   verifyDatabaseConnection,
 } from '../src/server/db/database.ts';
-import { ALL_PROVIDER_ADAPTERS } from '../src/server/providers/registry.ts';
+import {
+  ALL_PROVIDER_ADAPTERS,
+  getFreeTierRestrictionMessage,
+  isProviderRestrictedByFreeTier,
+} from '../src/server/providers/registry.ts';
 import { verifySupabaseStorageConnection } from '../src/server/services/supabaseStorageService.ts';
 import type { IntegrationConfigDTO } from '../src/shared/types.ts';
 
@@ -88,6 +92,11 @@ async function main() {
 
   console.log('\n=== STP Provider Live Verification ===');
   for (const adapter of ALL_PROVIDER_ADAPTERS) {
+    if (isProviderRestrictedByFreeTier(adapter.id)) {
+      console.log(`[${adapter.id}] (${adapter.capabilityMode}) BLOCKED BY FREE-ONLY POLICY -> ${getFreeTierRestrictionMessage(adapter.name)}`);
+      continue;
+    }
+
     if (!adapter.requiresToken) {
       const check = await adapter.validateConnection('', {});
       console.log(`[${adapter.id}] (${adapter.capabilityMode}) PUBLIC FEED -> ${check.status}: ${check.message}`);

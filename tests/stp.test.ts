@@ -596,6 +596,72 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
   });
 
+  it('enforces free-only provider policy server-side without saving paid-tier credentials', async () => {
+    const previousMode = process.env.STP_FREE_ONLY_MODE;
+    process.env.STP_FREE_ONLY_MODE = 'true';
+    try {
+      const integrations = await apiJson('/integrations', { token: tokenA });
+      assert.equal(integrations.status, 200);
+      const items = integrations.json.items as Array<{ provider: string; status: string; statusLabel?: string; errorMessage?: string | null; hasCredentials?: boolean }>;
+      for (const provider of ['aikido', 'beaglesecurity', 'semgrep', 'stackhawk']) {
+        const item = items.find((entry) => entry.provider === provider);
+        assert.ok(item, `Expected ${provider} integration to remain visible`);
+        assert.equal(item.status, 'Plan restricted');
+        assert.equal(item.statusLabel, 'Plan restricted');
+        assert.match(item.errorMessage || '', /free-only policy/i);
+      }
+
+      const blockedConnect = await apiJson('/integrations/aikido/connect', {
+        method: 'POST',
+        token: tokenA,
+        body: { token: 'must-not-be-stored', config: {} },
+      });
+      assert.equal(blockedConnect.status, 400);
+      assert.match(JSON.stringify(blockedConnect.json), /free-only policy/i);
+
+      const blockedSync = await apiJson('/integrations/semgrep/sync', {
+        method: 'POST',
+        token: tokenA,
+        body: { projectId: projectAId },
+      });
+      assert.equal(blockedSync.status, 400);
+      assert.match(JSON.stringify(blockedSync.json), /free-only policy/i);
+
+      const blockedConfig = await apiJson('/scanners/aikido/config', {
+        method: 'PUT',
+        token: tokenA,
+        body: { configuration: { domainId: 'should-not-be-saved' } },
+      });
+      assert.equal(blockedConfig.status, 400);
+      assert.match(JSON.stringify(blockedConfig.json), /free-only policy/i);
+
+      for (const provider of ['aquilax', 'gitguardian', 'probely', 'snyk', 'sonarcloud', 'github']) {
+        const freeProvider = items.find((entry) => entry.provider === provider);
+        assert.ok(freeProvider, `Expected free-tier ${provider} integration to remain visible`);
+        assert.notEqual(freeProvider.status, 'Plan restricted');
+      }
+      const connectable = items.find((entry) => entry.provider === 'github');
+      assert.equal(connectable?.hasCredentials, false);
+
+      const blockedAssessment = await apiJson('/assessments', {
+        method: 'POST',
+        token: tokenA,
+        body: {
+          projectId: projectAId,
+          name: 'Free-only policy check',
+          categories: ['SAST'],
+          scannerIds: ['aikido'],
+          authorizationConfirmed: true,
+        },
+      });
+      assert.equal(blockedAssessment.status, 400);
+      assert.match(JSON.stringify(blockedAssessment.json), /free-only policy/i);
+    } finally {
+      if (previousMode === undefined) delete process.env.STP_FREE_ONLY_MODE;
+      else process.env.STP_FREE_ONLY_MODE = previousMode;
+    }
+  });
+
   it('marks EPSS, CISA KEV, and OSV as skipped when their required project inputs are absent', async () => {
     const emptySourceDir = fs.mkdtempSync(path.join(tempDir, 'empty-source-'));
     const context = {
@@ -940,9 +1006,9 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     assert.equal(batches.length, 2, 'Two 750KB docs must split across 2 batches to stay under GitGuardian 2MB limit');
   });
 
-  it('accurately documents free-plan limits, maps all 7 lifecycle statuses, and redacts JWT/Header secrets', () => {
-    assert.match(probelyAdapter.pricingQuotaNotes, /5 targets/i);
-    assert.match(probelyAdapter.pricingQuotaNotes, /Lightning Scans/i);
+  it('accurately documents free-plan limits, maps all 8 lifecycle statuses, and redacts JWT/Header secrets', () => {
+    assert.match(probelyAdapter.pricingQuotaNotes, /5 scan hours\/month/i);
+    assert.match(probelyAdapter.pricingQuotaNotes, /full API access/i);
     assert.match(aquilaxAdapter.pricingQuotaNotes, /Secrets, PII, Compliance & Code Quality/i);
     assert.match(aquilaxAdapter.pricingQuotaNotes, /Premium/i);
     assert.match(aquilaxAdapter.pricingQuotaNotes, /Ultimate/i);
@@ -951,6 +1017,7 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
 
     // Verify all 7 lifecycle statuses
     assert.equal(resolveConnectionStatusLabel('Not configured', null), 'Not Connected');
+    assert.equal(resolveConnectionStatusLabel('Plan restricted', null), 'Plan restricted');
     assert.equal(resolveConnectionStatusLabel('Connected', null), 'Connected');
     setProviderExecutionPhase('ws1', 'a1', 'probely', 'Scan Submitted');
     assert.equal(resolveAssessmentScannerStatusLabel('running', 'Scan Submitted'), 'Scan Submitted');
@@ -1200,6 +1267,18 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
       body: { token: 'ghp_1234', config: { repoOwner: 'octocat', repoName: 'Hello-World' } },
     });
     assert.equal(viewerConnectInt.status, 403);
+
+    const viewerClearHistory = await apiJson('/assessments', {
+      method: 'DELETE',
+      token: viewerToken,
+    });
+    assert.equal(viewerClearHistory.status, 403);
+
+    const viewerDeleteAssessment = await apiJson('/assessments/some-assessment', {
+      method: 'DELETE',
+      token: viewerToken,
+    });
+    assert.equal(viewerDeleteAssessment.status, 403);
   });
 
   it('handles Aikido malformed JSON, AquilaX/Probely/Beagle poll failures, serverless scan resumption, and RLS schema checks', async () => {
@@ -1420,6 +1499,111 @@ with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
       'utf8'
     );
     assert.match(uploadMigration, /ALTER TABLE project_upload_sessions ENABLE ROW LEVEL SECURITY;/i);
+  });
+
+  it('soft-deletes assessment history safely, preserves findings and reports, and keeps active scans', async () => {
+    const assessmentReport = await apiJson('/reports', {
+      method: 'POST',
+      token: tokenA,
+      body: { title: 'Preserved Assessment Report', scopeType: 'assessment', assessmentIds: [assessment1Id] },
+    });
+    assert.equal(assessmentReport.status, 201);
+    const reportId = (assessmentReport.json.report as { id: string }).id;
+
+    const projectBefore = await apiJson(`/projects/${projectAId}`, { token: tokenA });
+    const scanCountBefore = (projectBefore.json.project as { scanCount: number }).scanCount;
+    const findingsBefore = await apiJson(`/findings?projectId=${projectAId}&limit=100`, { token: tokenA });
+    const findingCountBefore = (findingsBefore.json.items as unknown[]).length;
+    assert.ok(findingCountBefore > 0);
+
+    const crossWorkspaceDelete = await apiJson(`/assessments/${assessment1Id}`, {
+      method: 'DELETE',
+      token: tokenB,
+    });
+    assert.equal(crossWorkspaceDelete.status, 404);
+
+    const deleted = await apiJson(`/assessments/${assessment1Id}`, {
+      method: 'DELETE',
+      token: tokenA,
+    });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.json.success, true);
+    assert.equal(deleted.json.dataRetained, true);
+
+    const hidden = await apiJson(`/assessments/${assessment1Id}`, { token: tokenA });
+    assert.equal(hidden.status, 404);
+    const listed = await apiJson('/assessments', { token: tokenA });
+    assert.ok(!(listed.json.items as Array<{ id: string }>).some((item) => item.id === assessment1Id));
+
+    const findingsAfter = await apiJson(`/findings?projectId=${projectAId}&limit=100`, { token: tokenA });
+    assert.equal((findingsAfter.json.items as unknown[]).length, findingCountBefore);
+
+    const reportExport = await fetch(`${baseUrl}/reports/${reportId}/export?format=json`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(reportExport.status, 200);
+    const reportJson = (await reportExport.json()) as { title: string; findings: unknown[] };
+    assert.equal(reportJson.title, 'Preserved Assessment Report');
+    assert.ok(reportJson.findings.length > 0);
+
+    const projectAfterDelete = await apiJson(`/projects/${projectAId}`, { token: tokenA });
+    assert.equal(
+      (projectAfterDelete.json.project as { scanCount: number }).scanCount,
+      scanCountBefore - 1,
+      'project scan count should exclude soft-deleted assessment history'
+    );
+
+    const owner = await getDb().get<{ owner_id: string; workspace_id: string }>(
+      'SELECT owner_id, workspace_id FROM projects WHERE id = ?',
+      projectAId
+    );
+    assert.ok(owner);
+    const activeId = 'asmt_history_active_guard';
+    await getDb().run(
+      `INSERT INTO assessments (
+        id, workspace_id, project_id, created_by, name, assessment_type, execution_mode,
+        categories_json, target_summary, authorization_confirmed, authorized_by,
+        configuration_json, status, progress_percent, is_demo, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'queued', 0, 0, ?)`,
+      activeId,
+      owner.workspace_id,
+      projectAId,
+      owner.owner_id,
+      'Queued History Guard',
+      'Security Assessment',
+      'active_scan',
+      '[]',
+      'Authorized test fixture',
+      'Alice Security',
+      '{}',
+      new Date().toISOString()
+    );
+
+    const activeDelete = await apiJson(`/assessments/${activeId}`, {
+      method: 'DELETE',
+      token: tokenA,
+    });
+    assert.equal(activeDelete.status, 400);
+    assert.match(String((activeDelete.json.error as { message?: string })?.message || ''), /active|finish/i);
+
+    const cleared = await apiJson('/assessments', { method: 'DELETE', token: tokenA });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.json.success, true);
+    assert.equal(cleared.json.activeCount, 1);
+    assert.ok(Number(cleared.json.deletedCount) >= 1);
+
+    const remaining = await apiJson('/assessments', { token: tokenA });
+    const remainingItems = remaining.json.items as Array<{ id: string; status: string }>;
+    assert.deepEqual(remainingItems.map((item) => item.id), [activeId]);
+    assert.equal(remainingItems[0].status, 'queued');
+
+    const otherWorkspaceClear = await apiJson('/assessments', {
+      method: 'DELETE',
+      token: tokenB,
+    });
+    assert.equal(otherWorkspaceClear.status, 200);
+    assert.equal(otherWorkspaceClear.json.deletedCount, 0);
+    assert.equal(otherWorkspaceClear.json.activeCount, 0);
   });
 
   it('parses Supabase PostgreSQL URIs safely with unencoded password characters and rejects placeholder passwords', () => {

@@ -61,7 +61,7 @@ export async function listProjects(workspaceId: string): Promise<ProjectDTO[]> {
   const db = getDb();
   const rows = await db.all<Parameters<typeof mapProjectRow>[0]>(
     `SELECT p.*, u.name as owner_name,
-      (SELECT COUNT(*) FROM assessments a WHERE a.project_id = p.id) as scan_count,
+      (SELECT COUNT(*) FROM assessments a WHERE a.project_id = p.id AND a.deleted_at IS NULL) as scan_count,
       (SELECT COUNT(*) FROM findings f WHERE f.project_id = p.id AND f.status IN ('Open', 'In Review', 'Confirmed')) as open_finding_count,
       (SELECT COUNT(*) FROM findings f WHERE f.project_id = p.id AND f.severity = 'Critical' AND f.status != 'Resolved' AND f.status != 'False Positive') as critical_count,
       (SELECT COUNT(*) FROM findings f WHERE f.project_id = p.id AND f.severity = 'High' AND f.status != 'Resolved' AND f.status != 'False Positive') as high_count
@@ -79,7 +79,7 @@ export async function getProjectById(workspaceId: string, projectId: string): Pr
   const db = getDb();
   const row = await db.get<Parameters<typeof mapProjectRow>[0]>(
     `SELECT p.*, u.name as owner_name,
-      (SELECT COUNT(*) FROM assessments a WHERE a.project_id = p.id) as scan_count,
+      (SELECT COUNT(*) FROM assessments a WHERE a.project_id = p.id AND a.deleted_at IS NULL) as scan_count,
       (SELECT COUNT(*) FROM findings f WHERE f.project_id = p.id AND f.status IN ('Open', 'In Review', 'Confirmed')) as open_finding_count,
       (SELECT COUNT(*) FROM findings f WHERE f.project_id = p.id AND f.severity = 'Critical' AND f.status != 'Resolved' AND f.status != 'False Positive') as critical_count,
       (SELECT COUNT(*) FROM findings f WHERE f.project_id = p.id AND f.severity = 'High' AND f.status != 'Resolved' AND f.status != 'False Positive') as high_count

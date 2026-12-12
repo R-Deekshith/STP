@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { GitCompare, Play, Plus, StopCircle } from 'lucide-react';
+import { GitCompare, Play, Plus, StopCircle, Trash2 } from 'lucide-react';
 import { api, getAuthToken } from '../api';
 import { EmptyState, LoadingRows, SeverityText } from '../components/UiPrimitives';
 import type {
@@ -8,6 +8,7 @@ import type {
   ProjectDTO,
   ScannerInfoDTO,
   TestingCategory,
+  WorkspaceDTO,
 } from '../../shared/types';
 
 function modeLabel(mode: string): string {
@@ -19,9 +20,11 @@ function modeLabel(mode: string): string {
 
 export function ScansPage({
   preselectedProjectId,
+  workspaceRole,
   onViewFindingsForAssessment,
 }: {
   preselectedProjectId?: string | null;
+  workspaceRole: WorkspaceDTO['role'];
   onViewFindingsForAssessment: (assessmentId: string) => void;
 }) {
   const [tab, setTab] = useState<'assessments' | 'compare'>('assessments');
@@ -30,6 +33,8 @@ export function ScansPage({
   const [scanners, setScanners] = useState<ScannerInfoDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deletingAssessmentId, setDeletingAssessmentId] = useState<string | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
 
   // Create Assessment Modal
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -217,6 +222,44 @@ export function ScansPage({
     }
   };
 
+
+  const handleDeleteAssessment = async (assessment: AssessmentDTO) => {
+    if (!window.confirm(`Delete "${assessment.name}" from assessment history? Its findings and existing reports will be preserved.`)) return;
+    setError(null);
+    setDeletingAssessmentId(assessment.id);
+    try {
+      await api.deleteAssessment(assessment.id);
+      setAssessments((prev) => prev.filter((item) => item.id !== assessment.id));
+      setComparison((prev) =>
+        prev && (prev.baseline.id === assessment.id || prev.current.id === assessment.id) ? null : prev
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete assessment.');
+    } finally {
+      setDeletingAssessmentId(null);
+    }
+  };
+
+  const handleClearHistory = async () => {
+    const finishedCount = assessments.filter((a) => a.status !== 'queued' && a.status !== 'running').length;
+    if (finishedCount === 0) return;
+    if (!window.confirm(`Clear all ${finishedCount} completed/finished assessment records from history? Findings and existing reports will be preserved. Running assessments will remain.`)) return;
+    setError(null);
+    setClearingHistory(true);
+    try {
+      const result = await api.clearAssessmentHistory();
+      setAssessments((prev) => prev.filter((item) => item.status === 'queued' || item.status === 'running'));
+      setComparison(null);
+      if (result.activeCount > 0) {
+        setError(`Cleared ${result.deletedCount} history records. ${result.activeCount} running assessment(s) were kept.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to clear assessment history.');
+    } finally {
+      setClearingHistory(false);
+    }
+  };
+
   const handleRunCompare = async (e: React.FormEvent) => {
     e.preventDefault();
     setCompareError(null);
@@ -259,15 +302,28 @@ export function ScansPage({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={openWizard}
-          disabled={projects.length === 0}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-md bg-cyan-600 text-white hover:bg-cyan-500 disabled:opacity-50 whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Assessment / Lookup</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {tab === 'assessments' && (workspaceRole === 'owner' || workspaceRole === 'admin') && assessments.some((a) => a.status !== 'queued' && a.status !== 'running') && (
+            <button
+              type="button"
+              onClick={() => void handleClearHistory()}
+              disabled={clearingHistory}
+              className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-md border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{clearingHistory ? 'Clearing...' : 'Clear History'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openWizard}
+            disabled={projects.length === 0}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-md bg-cyan-600 text-white hover:bg-cyan-500 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Assessment / Lookup</span>
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -333,13 +389,25 @@ export function ScansPage({
                           <span>Cancel</span>
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => onViewFindingsForAssessment(a.id)}
-                          className="px-3 py-1.5 text-xs font-medium rounded border border-slate-700 text-slate-200 hover:bg-slate-800"
-                        >
-                          View Findings ({a.summary.totalFindings})
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onViewFindingsForAssessment(a.id)}
+                            className="px-3 py-1.5 text-xs font-medium rounded border border-slate-700 text-slate-200 hover:bg-slate-800"
+                          >
+                            View Findings ({a.summary.totalFindings})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteAssessment(a)}
+                            disabled={deletingAssessmentId === a.id}
+                            title="Delete this assessment from history; preserve findings and reports"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{deletingAssessmentId === a.id ? 'Deleting...' : 'Delete'}</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>

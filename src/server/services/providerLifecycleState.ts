@@ -54,6 +54,7 @@ export function resolveConnectionStatusLabel(
 ): ProviderLifecycleStatus {
   if (activePhase) return activePhase;
   if (rawStatus === 'Connected' || rawStatus === 'Available') return 'Connected';
+  if (rawStatus === 'Plan restricted') return 'Plan restricted';
   if (rawStatus === 'Not configured' || rawStatus === 'Disconnected') return 'Not Connected';
   return 'Failed';
 }
